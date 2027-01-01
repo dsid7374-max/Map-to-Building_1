@@ -12,6 +12,7 @@ export function createSkyDome() {
     uCloudColor: { value: new THREE.Color('#ffffff') },
     uCloudOpacity: { value: 0.45 },
     uStarIntensity: { value: 0.0 },
+    uRoseGlow: { value: 0.0 },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -35,6 +36,7 @@ export function createSkyDome() {
       uniform vec3 uCloudColor;
       uniform float uCloudOpacity;
       uniform float uStarIntensity;
+      uniform float uRoseGlow;
       varying vec3 vDir;
 
       float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -52,24 +54,27 @@ export function createSkyDome() {
       void main() {
         vec3 d = normalize(vDir);
         float h = d.y;
+        vec3 lowSky = mix(uHorizon, mix(uHorizon, uZenith, 0.42), smoothstep(0.0, 0.24, max(h, 0.0)));
         vec3 col = h >= 0.0
-          ? mix(uHorizon, uZenith, pow(max(h, 0.0), 0.52))
+          ? mix(lowSky, uZenith, pow(max(h, 0.0), 0.72))
           : mix(uHorizon, uGround, pow(max(-h, 0.0), 0.45));
 
         float sunAmt = max(dot(d, normalize(uSunDir)), 0.0);
-        col += uSunColor * pow(sunAmt, 8.0) * 0.24;
-        col += uSunColor * pow(sunAmt, 42.0) * 0.45;
-        col += uSunColor * smoothstep(0.9987, 0.9997, sunAmt) * 2.4;
+        col += uSunColor * pow(sunAmt, 5.5) * 0.34;
+        col += uSunColor * pow(sunAmt, 36.0) * 0.48;
+        col += uSunColor * smoothstep(0.9985, 0.9996, sunAmt) * 2.4;
 
-        // Soft warm horizon glow ring
-        float hBand = exp(-abs(h) * 8.0);
-        col += mix(uHorizon, uSunColor, 0.25) * hBand * 0.14;
+        // Warm sunset coral-peach horizon + rose-pink mid-band glow
+        float hBand = exp(-abs(h - 0.03) * 7.0);
+        col += mix(uHorizon, uSunColor, 0.42) * hBand * (0.24 + 0.16 * uRoseGlow);
+        float roseBand = exp(-abs(h - 0.17) * 5.2) * (0.45 + 0.55 * pow(sunAmt, 1.5));
+        col += vec3(0.86, 0.42, 0.52) * roseBand * uRoseGlow * 0.38;
 
         if (h > 0.02 && uCloudOpacity > 0.01) {
-          vec2 uv = d.xz / (h + 0.16) * 1.35 + vec2(uTime * 0.007, uTime * 0.002);
-          float cl = smoothstep(0.45, 0.80, fbm(uv));
-          float fade = smoothstep(0.02, 0.18, h) * (1.0 - smoothstep(0.84, 1.0, h));
-          col = mix(col, mix(uCloudColor, uSunColor, pow(sunAmt, 2.5) * 0.5), cl * fade * uCloudOpacity);
+          vec2 uv = d.xz / (h + 0.14) * 1.4 + vec2(uTime * 0.006, uTime * 0.002);
+          float cl = smoothstep(0.42, 0.78, fbm(uv));
+          float fade = smoothstep(0.02, 0.16, h) * (1.0 - smoothstep(0.84, 1.0, h));
+          col = mix(col, mix(uCloudColor, uSunColor, pow(sunAmt, 2.0) * 0.55 + 0.25), cl * fade * uCloudOpacity);
         }
 
         if (h > 0.05 && uStarIntensity > 0.01) {

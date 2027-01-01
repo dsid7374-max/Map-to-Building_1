@@ -9,41 +9,70 @@ import { analyzeFloorSource, buildPlanFromUploads, ROOM_TYPE_OPTIONS } from './f
 import { buildCompleteResidence } from './sceneBuilder.js';
 import { ResidenceAudio } from './audio.js';
 
-const EYE_H = 1.62;
 const PLAYER_R = 0.28;
 
-const MODES = {
-  day: {
-    sunDir: new THREE.Vector3(0.42, 0.56, -0.71).normalize(),
-    sunColor: '#fff3df', sunIntensity: 2.15,
-    hemiSky: '#a8cbe8', hemiGround: '#b8a082', hemiIntensity: 0.48,
-    envIntensity: 0.36, exposure: 0.78,
-    fogColor: '#c4daeb', skyZ: '#295fa3', skyH: '#d2e4f3', skyG: '#9ea8ae',
-    cloudColor: '#f7f5f0', cloudOp: 0.46, stars: 0.0,
-    lampGlow: 0.65, streetGlow: 0.1, winGlow: 0.0, poolGlow: 0.0,
-    pointIntensity: 6.5,
+// Continuous solar keyframes (6:00 AM -> 10:00 PM) with +Z sunset azimuth behind the villa & skyline!
+const TIME_KEYS = [
+  {
+    h: 6.0,
+    sunDir: [-0.72, 0.16, 0.67], sunCol: '#ffb88c', sunInt: 1.55,
+    fillCol: '#9cb8e2', fillInt: 0.42,
+    hemiSky: '#a8b2d6', hemiGnd: '#806458', hemiInt: 0.55,
+    envInt: 0.28, exp: 0.90, fogCol: '#cfa8a0',
+    skyZ: '#294072', skyH: '#e6b29a', skyG: '#6e5c5c', cloudCol: '#f2ccb8', cloudOp: 0.46,
+    stars: 0.10, rose: 0.55, lampGlow: 1.8, streetGlow: 1.4, winGlow: 0.7, poolGlow: 0.55, pointInt: 7.5,
   },
-  evening: {
-    sunDir: new THREE.Vector3(0.70, 0.19, -0.69).normalize(),
-    sunColor: '#ffba80', sunIntensity: 1.75,
-    hemiSky: '#9f87ad', hemiGround: '#7d5f4a', hemiIntensity: 0.45,
-    envIntensity: 0.28, exposure: 0.86,
-    fogColor: '#b98f7c', skyZ: '#2c375e', skyH: '#e2966e', skyG: '#5e4c49',
-    cloudColor: '#eba883', cloudOp: 0.5, stars: 0.18,
-    lampGlow: 2.8, streetGlow: 2.2, winGlow: 1.0, poolGlow: 0.88,
-    pointIntensity: 9.5,
+  {
+    h: 12.0,
+    sunDir: [0.30, 0.86, -0.42], sunCol: '#fff7ea', sunInt: 2.35,
+    fillCol: '#cfe4f8', fillInt: 0.35,
+    hemiSky: '#b7d8f2', hemiGnd: '#c4ae92', hemiInt: 0.60,
+    envInt: 0.42, exp: 0.82, fogCol: '#cde0ef',
+    skyZ: '#2764b2', skyH: '#d5e6f4', skyG: '#a5b0b6', cloudCol: '#fafaf7', cloudOp: 0.45,
+    stars: 0.0, rose: 0.0, lampGlow: 0.45, streetGlow: 0.08, winGlow: 0.0, poolGlow: 0.0, pointInt: 5.5,
   },
-  night: {
-    sunDir: new THREE.Vector3(-0.35, 0.56, -0.74).normalize(),
-    sunColor: '#91ade0', sunIntensity: 0.38,
-    hemiSky: '#2c4069', hemiGround: '#2f2720', hemiIntensity: 0.34,
-    envIntensity: 0.16, exposure: 0.96,
-    fogColor: '#0f1726', skyZ: '#081020', skyH: '#1b2b4a', skyG: '#0c1018',
-    cloudColor: '#25344f', cloudOp: 0.22, stars: 1.0,
-    lampGlow: 4.0, streetGlow: 3.6, winGlow: 2.2, poolGlow: 1.55,
-    pointIntensity: 13.0,
+  {
+    h: 15.5,
+    sunDir: [0.46, 0.58, -0.67], sunCol: '#fff2dc', sunInt: 2.25,
+    fillCol: '#c6dff4', fillInt: 0.40,
+    hemiSky: '#a9cce8', hemiGnd: '#bc9f80', hemiInt: 0.58,
+    envInt: 0.38, exp: 0.84, fogCol: '#c7dce9',
+    skyZ: '#2d62a8', skyH: '#dbe5ef', skyG: '#9ea6ab', cloudCol: '#fff7ee', cloudOp: 0.42,
+    stars: 0.0, rose: 0.08, lampGlow: 0.55, streetGlow: 0.1, winGlow: 0.0, poolGlow: 0.0, pointInt: 6.2,
   },
-};
+  {
+    h: 18.75,
+    sunDir: [-0.36, 0.14, 0.92], sunCol: '#ffa973', sunInt: 1.95,
+    fillCol: '#e4a6b5', fillInt: 0.68,
+    hemiSky: '#b87e9e', hemiGnd: '#7a5948', hemiInt: 0.62,
+    envInt: 0.30, exp: 0.96, fogCol: '#8a5d6d',
+    skyZ: '#222b58', skyH: '#ef9c7b', skyG: '#47363e', cloudCol: '#f29e88', cloudOp: 0.52,
+    stars: 0.16, rose: 1.0, lampGlow: 2.85, streetGlow: 2.45, winGlow: 1.35, poolGlow: 1.15, pointInt: 12.5,
+  },
+  {
+    h: 22.0,
+    sunDir: [-0.35, 0.56, 0.75], sunCol: '#8ca9e0', sunInt: 0.45,
+    fillCol: '#48608e', fillInt: 0.30,
+    hemiSky: '#2d416d', hemiGnd: '#2c251f', hemiInt: 0.40,
+    envInt: 0.18, exp: 1.06, fogCol: '#101829',
+    skyZ: '#070e1d', skyH: '#1b2c4c', skyG: '#0c1119', cloudCol: '#24344f', cloudOp: 0.24,
+    stars: 1.0, rose: 0.0, lampGlow: 3.9, streetGlow: 3.6, winGlow: 2.2, poolGlow: 1.7, pointInt: 16.5,
+  },
+];
+
+const lerp = (a, b, t) => a + (b - a) * t;
+const colA = new THREE.Color();
+const colB = new THREE.Color();
+const lerpHex = (h1, h2, t, out) => out.copy(colA.set(h1)).lerp(colB.set(h2), t);
+
+function formatClock(hour) {
+  const totalMin = Math.round(hour * 60);
+  const hh24 = Math.floor(totalMin / 60) % 24;
+  const mm = totalMin % 60;
+  const suf = hh24 >= 12 ? 'PM' : 'AM';
+  const hh12 = hh24 % 12 === 0 ? 12 : hh24 % 12;
+  return `${hh12}:${String(mm).padStart(2, '0')} ${suf}`;
+}
 
 function init() {
   const loaderFill = document.getElementById('loader-fill');
@@ -55,28 +84,27 @@ function init() {
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.0;
+  renderer.toneMappingExposure = 0.96;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog('#c4daeb', 55, 310);
+  scene.fog = new THREE.Fog('#8a5d6d', 62, 330);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 
-  const initAspect = window.innerWidth / window.innerHeight;
-  const camera = new THREE.PerspectiveCamera(initAspect < 1 ? 76 : 58, initAspect, 0.1, 460);
-  let yaw = 0, pitch = 0;
-  let targetYaw = 0, targetPitch = 0;
-  let scrollVel = 0;
-  let camGoalPos = null;
-  let camGoalLook = null;
+  const getBaseFov = () => (window.innerWidth / window.innerHeight < 1 ? 68 : 50);
+  const camera = new THREE.PerspectiveCamera(getBaseFov(), window.innerWidth / window.innerHeight, 0.1, 480);
+
+  let yaw = 0, pitch = 0, targetYaw = 0, targetPitch = 0;
+  let camGoalPos = null, camGoalLook = null;
+  let roomZoomFov = 58;
 
   const setLookAt = (arr, instant = true) => {
     const dir = new THREE.Vector3(...arr).sub(camera.position).normalize();
     const ny = Math.atan2(-dir.x, -dir.z);
-    const np = Math.asin(THREE.MathUtils.clamp(dir.y, -0.95, 0.95));
+    const np = Math.asin(THREE.MathUtils.clamp(dir.y, -0.98, 0.98));
     targetYaw = ny; targetPitch = np;
     if (instant) { yaw = ny; pitch = np; }
   };
@@ -85,54 +113,79 @@ function init() {
   const sky = createSkyDome();
   scene.add(sky.mesh);
 
-  const sunLight = new THREE.DirectionalLight('#fff3df', 2.15);
+  const sunLight = new THREE.DirectionalLight('#ffa973', 1.95);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
-  sunLight.shadow.camera.near = 2; sunLight.shadow.camera.far = 85;
-  const sh = 20;
+  sunLight.shadow.camera.near = 2; sunLight.shadow.camera.far = 90;
+  const sh = 22;
   sunLight.shadow.camera.left = -sh; sunLight.shadow.camera.right = sh;
   sunLight.shadow.camera.top = sh; sunLight.shadow.camera.bottom = -sh;
   sunLight.shadow.bias = -0.00045;
   scene.add(sunLight);
 
-  const hemiLight = new THREE.HemisphereLight('#a8cbe8', '#b8a082', 0.48);
+  // Soft shadowless waterfront bounce light so backlit sunset arrival & cutaway stay luminous!
+  const fillLight = new THREE.DirectionalLight('#e4a6b5', 0.68);
+  fillLight.position.set(8, 10, -28);
+  scene.add(fillLight);
+
+  const hemiLight = new THREE.HemisphereLight('#b87e9e', '#7a5948', 0.62);
   scene.add(hemiLight);
 
   const practicalLights = [];
   const rootGroup = new THREE.Group();
   scene.add(rootGroup);
 
-  setProg(45);
+  setProg(40);
   const tex = createHighDetailTextures();
   const audio = new ResidenceAudio();
 
-  let plan = buildPresetPlan('sora3');
+  let plan = buildPresetPlan('villa06');
   let sceneState = null;
-  let currentMode = 'day';
-  let currentFloorIdx = 0;
-  let minimapFloorIdx = 0;
+  let currentHour = 18.75; // 6:45 PM signature Palm Villas sunset!
+  let currentView = 'arrival'; // 'arrival' | 'exterior' | 'f0' | 'f1' | 'f2' ...
+  let prevViewBeforeRoom = 'arrival';
+  let activeRoomItem = null;
+  let roomItemsList = [];
+  let roomThumbs = {};
 
-  let tourActive = false;
-  let tourTime = 0;
-  let tourStopIdx = -1;
-  let tourPosCurve = null;
-  let tourLookCurve = null;
-  let tourDuration = 48.0;
-  let walkTarget = null;
+  // Orbit state for EXTERIOR aerial view
+  let orbitTheta = -0.68;
+  let orbitPhi = 0.92;
+  let orbitRadius = 28.0;
+  let targetOrbitTheta = orbitTheta, targetOrbitPhi = orbitPhi, targetOrbitRadius = orbitRadius;
+
+  let tourActive = false, tourTime = 0, tourStopIdx = -1, tourPosCurve = null, tourLookCurve = null, tourDuration = 46;
   let manualMode = false;
-  let hovered = null;
-
-  // Floor-by-floor animated construction state
+  let hoveredInteractable = null;
   let buildAnim = null;
 
+  // DOM refs
   const brandName = document.getElementById('brand-name');
-  const floorRail = document.getElementById('floor-rail');
-  const roomBadge = document.getElementById('room-badge');
-  const placesList = document.getElementById('places-list');
-  const placesDrawer = document.getElementById('places-drawer');
-  const planModal = document.getElementById('plan-modal');
-  const planTabs = document.getElementById('plan-tabs');
-  const minimapCanvas = document.getElementById('minimap-canvas');
+  const brandTagline = document.getElementById('brand-tagline');
+  const arrivalTitle = document.getElementById('arrival-title');
+  const arrivalStrip = document.getElementById('arrival-strip');
+  const arrivalCards = document.getElementById('arrival-cards');
+  const viewTabs = document.getElementById('view-tabs');
+  const floorDropdown = document.getElementById('floor-dropdown');
+  const fdTrigger = document.getElementById('fd-trigger');
+  const fdMenu = document.getElementById('fd-menu');
+  const fdCurCode = document.getElementById('fd-cur-code');
+  const fdCurName = document.getElementById('fd-cur-name');
+  const hotspotLayer = document.getElementById('hotspot-layer');
+  const hotspotPreview = document.getElementById('hotspot-preview');
+  const hpThumb = document.getElementById('hp-thumb');
+  const hpNum = document.getElementById('hp-num');
+  const hpTitle = document.getElementById('hp-title');
+  const hpSub = document.getElementById('hp-sub');
+  const timeSlider = document.getElementById('time-slider');
+  const timePill = document.getElementById('time-pill');
+  const roomModal = document.getElementById('room-modal');
+  const roomBackdrop = document.getElementById('room-modal-backdrop');
+  const rmCrumb = document.getElementById('rm-crumb');
+  const rmTitle = document.getElementById('rm-title');
+  const rmSub = document.getElementById('rm-sub');
+  const compassWedge = document.getElementById('compass-wedge');
+  const compassDeg = document.getElementById('compass-deg');
   const agentCard = document.getElementById('agent-card');
   const agentFloorTag = document.getElementById('agent-floor-tag');
   const agentRoomTitle = document.getElementById('agent-room-title');
@@ -145,219 +198,547 @@ function init() {
   const btnTour = document.getElementById('btn-tour');
   const icoPlay = document.getElementById('ico-play');
   const icoPause = document.getElementById('ico-pause');
+  const tourBtnLabel = document.getElementById('tour-btn-label');
+
+  function sampleLighting(hour) {
+    const h = THREE.MathUtils.clamp(hour, 6, 22);
+    let a = TIME_KEYS[0], b = TIME_KEYS[TIME_KEYS.length - 1];
+    for (let i = 0; i < TIME_KEYS.length - 1; i++) {
+      if (h >= TIME_KEYS[i].h && h <= TIME_KEYS[i + 1].h) { a = TIME_KEYS[i]; b = TIME_KEYS[i + 1]; break; }
+    }
+    const t = b.h === a.h ? 0 : (h - a.h) / (b.h - a.h);
+    const s = t * t * (3 - 2 * t);
+    return { a, b, t: s };
+  }
+
+  function applyTimeOfDay(hour) {
+    currentHour = THREE.MathUtils.clamp(Number(hour), 6, 22);
+    timeSlider.value = String(currentHour);
+    timePill.textContent = formatClock(currentHour);
+    const pct = ((currentHour - 6) / 16) * 100;
+    timePill.style.left = `${THREE.MathUtils.clamp(pct, 10, 90)}%`;
+
+    const { a, b, t } = sampleLighting(currentHour);
+    const sunDir = new THREE.Vector3(
+      lerp(a.sunDir[0], b.sunDir[0], t),
+      lerp(a.sunDir[1], b.sunDir[1], t),
+      lerp(a.sunDir[2], b.sunDir[2], t)
+    ).normalize();
+    sunLight.position.copy(sunDir).multiplyScalar(38);
+    lerpHex(a.sunCol, b.sunCol, t, sunLight.color);
+    sunLight.intensity = lerp(a.sunInt, b.sunInt, t);
+
+    lerpHex(a.fillCol, b.fillCol, t, fillLight.color);
+    fillLight.intensity = lerp(a.fillInt, b.fillInt, t);
+
+    lerpHex(a.hemiSky, b.hemiSky, t, hemiLight.color);
+    lerpHex(a.hemiGnd, b.hemiGnd, t, hemiLight.groundColor);
+    hemiLight.intensity = lerp(a.hemiInt, b.hemiInt, t);
+
+    scene.environmentIntensity = lerp(a.envInt, b.envInt, t);
+    renderer.toneMappingExposure = lerp(a.exp, b.exp, t);
+    lerpHex(a.fogCol, b.fogCol, t, scene.fog.color);
+
+    sky.uniforms.uSunDir.value.copy(sunDir);
+    lerpHex(a.skyZ, b.skyZ, t, sky.uniforms.uZenith.value);
+    lerpHex(a.skyH, b.skyH, t, sky.uniforms.uHorizon.value);
+    lerpHex(a.skyG, b.skyG, t, sky.uniforms.uGround.value);
+    lerpHex(a.cloudCol, b.cloudCol, t, sky.uniforms.uCloudColor.value);
+    sky.uniforms.uCloudOpacity.value = lerp(a.cloudOp, b.cloudOp, t);
+    sky.uniforms.uStarIntensity.value = lerp(a.stars, b.stars, t);
+    sky.uniforms.uRoseGlow.value = lerp(a.rose, b.rose, t);
+
+    const pInt = lerp(a.pointInt, b.pointInt, t);
+    practicalLights.forEach((pl) => { pl.intensity = pInt; });
+
+    if (sceneState) {
+      const lGlow = lerp(a.lampGlow, b.lampGlow, t);
+      const stGlow = lerp(a.streetGlow, b.streetGlow, t);
+      const wGlow = lerp(a.winGlow, b.winGlow, t);
+      const pGlow = lerp(a.poolGlow, b.poolGlow, t);
+      sceneState.emissiveFixtures.forEach((em) => { em.emissiveIntensity = lGlow; });
+      sceneState.streetLampMats.forEach((sm) => { sm.emissiveIntensity = stGlow; });
+      sceneState.nightWindowMats.forEach((wm) => { wm.emissiveIntensity = wGlow; });
+      sceneState.waterUniforms.forEach((wu) => {
+        wu.uSunDir.value.copy(sunDir);
+        wu.uSunColor.value.copy(sunLight.color);
+        wu.uSkyColor.value.copy(sky.uniforms.uHorizon.value);
+        wu.uNightGlow.value = pGlow;
+      });
+    }
+  }
 
   function rebuildPracticalLights() {
     practicalLights.forEach((p) => scene.remove(p));
     practicalLights.length = 0;
-    const p = MODES[currentMode];
-    plan.floors.forEach((fl) => {
-      if (fl.isRooftop) return;
-      fl.rooms.forEach((rm) => {
-        const [x0, x1, z0, z1] = rm.bounds;
-        const pl = new THREE.PointLight('#fff0d6', p.pointIntensity, 12, 1.35);
-        pl.position.set(0.5 * (x0 + x1), fl.elevationY + fl.height - 0.75, 0.5 * (z0 + z1));
+    const fp = plan.footprint;
+    const cx = 0.5 * (fp.xMin + fp.xMax);
+    const cz = 0.5 * (fp.zMin + fp.zMax);
+    const hw = Math.max(4, (fp.xMax - fp.xMin) * 0.5);
+    const maxFloors = plan.floors.filter((f) => !f.isRooftop).slice(0, 2);
+    maxFloors.forEach((fl) => {
+      const ly = fl.elevationY + fl.height - 0.65;
+      [-hw * 0.55, 0, hw * 0.55].forEach((ox) => {
+        const pl = new THREE.PointLight('#ffebd0', 12.5, 19, 1.25);
+        pl.position.set(cx + ox, ly, cz - 0.6);
         scene.add(pl);
         practicalLights.push(pl);
       });
     });
   }
 
-  function applyMode(mode) {
-    if (!MODES[mode]) return;
-    currentMode = mode;
-    const m = MODES[mode];
-    sunLight.position.copy(m.sunDir).multiplyScalar(36);
-    sunLight.color.set(m.sunColor); sunLight.intensity = m.sunIntensity;
-    hemiLight.color.set(m.hemiSky); hemiLight.groundColor.set(m.hemiGround); hemiLight.intensity = m.hemiIntensity;
-    scene.environmentIntensity = m.envIntensity;
-    renderer.toneMappingExposure = m.exposure;
-    scene.fog.color.set(m.fogColor);
-    sky.uniforms.uSunDir.value.copy(m.sunDir);
-    sky.uniforms.uZenith.value.set(m.skyZ); sky.uniforms.uHorizon.value.set(m.skyH); sky.uniforms.uGround.value.set(m.skyG);
-    sky.uniforms.uCloudColor.value.set(m.cloudColor); sky.uniforms.uCloudOpacity.value = m.cloudOp;
-    sky.uniforms.uStarIntensity.value = m.stars;
-    practicalLights.forEach((pl) => { pl.intensity = m.pointIntensity; });
-    if (sceneState) {
-      sceneState.emissiveFixtures.forEach((em) => { em.emissiveIntensity = m.lampGlow; });
-      sceneState.streetLampMats.forEach((sm) => { sm.emissiveIntensity = m.streetGlow; });
-      sceneState.nightWindowMats.forEach((wm) => { wm.emissiveIntensity = m.winGlow; });
-      sceneState.waterUniforms.forEach((wu) => {
-        wu.uSunDir.value.copy(m.sunDir); wu.uSunColor.value.set(m.sunColor);
-        wu.uSkyColor.value.set(m.skyH); wu.uNightGlow.value = m.poolGlow;
+  function buildRoomItemsList() {
+    const items = [];
+    plan.floors.forEach((fl) => {
+      fl.rooms.forEach((rm) => {
+        const [x0, x1, z0, z1] = rm.bounds;
+        const cx = 0.5 * (x0 + x1), cz = 0.5 * (z0 + z1);
+        items.push({
+          id: rm.id,
+          num: rm.num || '01',
+          name: rm.name,
+          subtitle: rm.subtitle || fl.name,
+          floorIndex: fl.index,
+          floorLabel: fl.shortLabel || fl.name.toUpperCase(),
+          isExterior: false,
+          hero: Boolean(rm.hero),
+          hotspotPos: [cx, fl.elevationY + 0.9, cz],
+          arrivalPos: [cx, fl.elevationY + 1.45, Math.min(plan.footprint.zMin + 0.1, cz)],
+          camPos: rm.camPos || [cx - 0.8, fl.elevationY + 1.62, z1 - 0.9],
+          lookAt: rm.lookAt || [cx, fl.elevationY + 1.35, z0 + 0.6],
+          openDrawers: Boolean(rm.openDrawers || rm.type === 'kitchen'),
+        });
       });
-    }
-    document.querySelectorAll('.mode-pill button').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+    });
+    (plan.exteriorHotspots || []).forEach((eh) => {
+      items.push({
+        id: eh.id,
+        num: eh.num || '03',
+        name: eh.name,
+        subtitle: eh.subtitle || 'Waterfront terrace',
+        floorIndex: eh.floorIndex ?? 0,
+        floorLabel: 'OUTSIDE',
+        isExterior: true,
+        hero: Boolean(eh.hero),
+        hotspotPos: eh.pos,
+        arrivalPos: eh.pos,
+        camPos: eh.camPos,
+        lookAt: eh.lookAt,
+        openDrawers: false,
+      });
+    });
+    items.sort((a, b) => Number(a.num) - Number(b.num));
+    return items;
   }
 
-  function applyFloorVisibility(val) {
-    if (sceneState) {
-      sceneState.floorGroups.forEach((fg, idx) => {
-        fg.visible = (val === 'all') ? true : (idx <= Number(val));
-        fg.scale.y = 1;
-      });
-      sceneState.stairGroups?.forEach((sg, idx) => {
-        sg.visible = (val === 'all') ? true : (idx < Number(val));
-        sg.scale.y = 1;
-      });
+  function applyCutawayForView(view) {
+    if (!sceneState) return;
+    if (view === 'arrival' || view === 'exterior' || activeRoomItem) {
+      sceneState.floorGroups.forEach((fg) => { fg.visible = true; fg.scale.y = 1; });
+      sceneState.ceilingGroups.forEach((cg) => { cg.visible = true; });
+      sceneState.stairGroups.forEach((sg) => { sg.visible = true; sg.scale.y = 1; });
+      return;
     }
-    floorRail.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.floor === String(val)));
+    const flIdx = Number(view.slice(1));
+    sceneState.floorGroups.forEach((fg, idx) => { fg.visible = idx <= flIdx; fg.scale.y = 1; });
+    sceneState.ceilingGroups.forEach((cg, idx) => {
+      // Hide selected floor's ceiling so top-down dollhouse reveals EVERY room cleanly!
+      cg.visible = idx < flIdx;
+    });
+    sceneState.stairGroups.forEach((sg, idx) => { sg.visible = idx < flIdx; sg.scale.y = 1; });
+  }
+
+  function getViewCamera(view) {
+    const fp = plan.footprint;
+    const hw = Math.max(Math.abs(fp.xMin), Math.abs(fp.xMax));
+    const hd = Math.max(Math.abs(fp.zMin), Math.abs(fp.zMax));
+    const topFl = plan.floors[plan.floors.length - 1];
+    const topY = topFl.elevationY + (topFl.isRooftop ? 2.4 : topFl.height);
+
+    if (view === 'arrival') {
+      const vp = plan.viewpoints.find((v) => v.id === 'arrival');
+      return {
+        pos: vp ? [...vp.pos] : [0, 2.7, -hd - 17.8],
+        lookAt: vp ? [...vp.lookAt] : [0, Math.max(2.6, topY * 0.42), 0],
+        fov: getBaseFov(),
+      };
+    }
+    if (view === 'exterior') {
+      const x = Math.sin(orbitTheta) * Math.sin(orbitPhi) * orbitRadius;
+      const y = Math.max(2.5, Math.cos(orbitPhi) * orbitRadius + 2.5);
+      const z = Math.cos(orbitTheta) * Math.sin(orbitPhi) * orbitRadius;
+      return { pos: [x, y, z], lookAt: [0, topY * 0.36, -0.5], fov: getBaseFov() };
+    }
+    const flIdx = Math.min(plan.floors.length - 1, Math.max(0, Number(view.slice(1)) || 0));
+    const fl = plan.floors[flIdx];
+    const aspect = window.innerWidth / window.innerHeight;
+    const fovRad = (aspect < 1 ? 58 : 48) * Math.PI / 180;
+    const halfSpanW = hw + 3.2;
+    const halfSpanD = hd + 4.4;
+    const distByH = halfSpanD / Math.tan(fovRad * 0.5);
+    const distByW = halfSpanW / (Math.tan(fovRad * 0.5) * Math.max(0.4, aspect));
+    const dist = Math.max(distByH, distByW);
+    return {
+      pos: [0.0, fl.elevationY + dist + 1.2, 3.8 + flIdx * 0.3],
+      lookAt: [0.0, fl.elevationY + 0.3, -0.4],
+      fov: aspect < 1 ? 58 : 48,
+    };
+  }
+
+  function buildHotspotDOM() {
+    hotspotLayer.innerHTML = '';
+    roomItemsList.forEach((it) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `hotspot-pin${it.hero ? ' hero' : ''}`;
+      btn.dataset.id = it.id;
+      btn.textContent = it.num;
+      btn.title = `${it.num} · ${it.name}`;
+      btn.addEventListener('pointerenter', () => showHotspotPreview(it, btn));
+      btn.addEventListener('pointerleave', () => { hotspotPreview.hidden = true; });
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        hotspotPreview.hidden = true;
+        openRoom(it.id);
+      });
+      hotspotLayer.appendChild(btn);
+    });
+  }
+
+  function showHotspotPreview(it, pinEl) {
+    if (activeRoomItem || tourActive) return;
+    const r = pinEl.getBoundingClientRect();
+    hpThumb.src = roomThumbs[it.id] || '';
+    hpNum.textContent = it.num;
+    hpTitle.textContent = it.name;
+    hpSub.textContent = it.subtitle;
+    const px = THREE.MathUtils.clamp(r.left + r.width * 0.5, 118, window.innerWidth - 118);
+    const py = r.top < 200 ? r.bottom + 210 : r.top - 8;
+    hotspotPreview.style.left = `${px}px`;
+    hotspotPreview.style.top = `${py}px`;
+    hotspotPreview.hidden = false;
+  }
+
+  function updateHotspotPositions() {
+    if (activeRoomItem || tourActive || currentView === 'exterior' || buildAnim) {
+      hotspotLayer.style.display = 'none';
+      return;
+    }
+    hotspotLayer.style.display = '';
+    const v = new THREE.Vector3();
+    const w = window.innerWidth, h = window.innerHeight;
+    const curFlIdx = currentView.startsWith('f') ? Number(currentView.slice(1)) : -1;
+
+    hotspotLayer.querySelectorAll('.hotspot-pin').forEach((btn) => {
+      const it = roomItemsList.find((x) => x.id === btn.dataset.id);
+      if (!it) { btn.style.display = 'none'; return; }
+
+      let show = false;
+      if (currentView === 'arrival') {
+        show = it.hero;
+        if (show) {
+          if (it.isExterior) v.set(it.arrivalPos[0], 0.05, it.arrivalPos[2]);
+          else v.set(it.hotspotPos[0] * 0.72, it.hotspotPos[1] + 0.85, plan.footprint.zMin - 0.5);
+        }
+      } else {
+        show = it.floorIndex === curFlIdx || (curFlIdx === 0 && it.isExterior);
+        if (show) v.set(...it.hotspotPos);
+      }
+
+      if (!show) { btn.style.display = 'none'; return; }
+      v.project(camera);
+      if (v.z > 1 || v.z < -1) { btn.style.display = 'none'; return; }
+      const sx = (v.x * 0.5 + 0.5) * w;
+      const sy = (-v.y * 0.5 + 0.5) * h;
+      if (sx < 16 || sx > w - 16 || sy < 56 || sy > h - 66) { btn.style.display = 'none'; return; }
+      btn.style.display = 'inline-flex';
+      btn.style.left = `${sx}px`;
+      btn.style.top = `${sy}px`;
+    });
+  }
+
+  function renderArrivalCards() {
+    arrivalCards.innerHTML = '';
+    const heroes = roomItemsList.filter((x) => x.hero).slice(0, 3);
+    const list = heroes.length ? heroes : roomItemsList.slice(0, 3);
+    list.forEach((it) => {
+      const c = document.createElement('button');
+      c.type = 'button';
+      c.className = 'arrival-card';
+      c.innerHTML = `
+        <div class="ac-img-wrap">
+          <img src="${roomThumbs[it.id] || ''}" alt="${it.name}" />
+          <span class="ac-num">${it.num}</span>
+        </div>
+        <div class="ac-meta">
+          <div class="ac-name">${it.name}</div>
+          <div class="ac-sub">${it.subtitle}</div>
+        </div>
+      `;
+      c.addEventListener('click', () => openRoom(it.id));
+      arrivalCards.appendChild(c);
+    });
+  }
+
+  function captureRoomThumbnails() {
+    if (!sceneState || !roomItemsList.length) return;
+    const savedPos = camera.position.clone();
+    const savedYaw = yaw, savedPitch = pitch, savedFov = camera.fov, savedAspect = camera.aspect;
+    const savedFloorVis = sceneState.floorGroups.map((g) => g.visible);
+    const savedCeilVis = sceneState.ceilingGroups.map((g) => g.visible);
+    const savedStairVis = sceneState.stairGroups.map((g) => g.visible);
+    const savedAutoShadow = renderer.shadowMap.autoUpdate;
+    const savedPR = renderer.getPixelRatio();
+
+    sceneState.floorGroups.forEach((g) => { g.visible = true; g.scale.y = 1; });
+    sceneState.ceilingGroups.forEach((g) => { g.visible = true; });
+    sceneState.stairGroups.forEach((g) => { g.visible = true; g.scale.y = 1; });
+
+    // Compute shadows once, then render all room thumbnails cheaply at 288x176
+    renderer.shadowMap.needsUpdate = true;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.setPixelRatio(1);
+    renderer.setSize(288, 176, false);
+
+    camera.aspect = 288 / 176;
+    camera.fov = 62;
+    camera.updateProjectionMatrix();
+
+    roomItemsList.forEach((it) => {
+      camera.position.set(...it.camPos);
+      setLookAt(it.lookAt, true);
+      applyEuler();
+      renderer.render(scene, camera);
+      roomThumbs[it.id] = canvas.toDataURL('image/jpeg', 0.76);
+    });
+
+    // Restore exact full-resolution viewport & state
+    renderer.setPixelRatio(savedPR);
+    renderer.setSize(window.innerWidth, window.innerHeight, false);
+    renderer.shadowMap.autoUpdate = savedAutoShadow;
+    camera.position.copy(savedPos);
+    yaw = targetYaw = savedYaw; pitch = targetPitch = savedPitch;
+    camera.aspect = savedAspect;
+    camera.fov = savedFov; camera.updateProjectionMatrix();
+    applyEuler();
+    sceneState.floorGroups.forEach((g, i) => { g.visible = savedFloorVis[i]; });
+    sceneState.ceilingGroups.forEach((g, i) => { g.visible = savedCeilVis[i]; });
+    sceneState.stairGroups.forEach((g, i) => { g.visible = savedStairVis[i]; });
+    renderArrivalCards();
+  }
+
+  function buildNavAndDropdown() {
+    viewTabs.innerHTML = '';
+    const mkTab = (label, viewId) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.view = viewId;
+      b.textContent = label;
+      b.addEventListener('click', () => setView(viewId, false));
+      viewTabs.appendChild(b);
+    };
+    mkTab('EXTERIOR', 'exterior');
+    plan.floors.forEach((fl) => mkTab(fl.shortLabel || (fl.isRooftop ? 'ROOF' : `F${fl.index}`), `f${fl.index}`));
+    mkTab('ARRIVAL', 'arrival');
+
+    fdMenu.innerHTML = '';
+    plan.floors.slice().reverse().forEach((fl) => {
+      const opt = document.createElement('button');
+      opt.type = 'button';
+      opt.className = 'fd-option';
+      opt.dataset.view = `f${fl.index}`;
+      const shortName = fl.shortLabel ? (fl.shortLabel[0] + fl.shortLabel.slice(1).toLowerCase()) : fl.name;
+      opt.innerHTML = `<span class="fd-code">${fl.code || (fl.isRooftop ? 'R' : fl.index)}</span><span>${shortName}</span>`;
+      opt.addEventListener('click', () => {
+        fdMenu.hidden = true;
+        setView(`f${fl.index}`, false);
+      });
+      fdMenu.appendChild(opt);
+    });
+  }
+
+  function syncViewChrome() {
+    const hudTop = document.getElementById('hud-top');
+    const timeWrap = document.getElementById('time-slider-wrap');
+    const inRoom = Boolean(activeRoomItem);
+    hudTop.hidden = inRoom;
+    timeWrap.hidden = inRoom;
+    viewTabs.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.view === currentView));
+    const isCutaway = currentView.startsWith('f');
+    arrivalStrip.hidden = currentView !== 'arrival' || inRoom || tourActive;
+    floorDropdown.hidden = !isCutaway || inRoom || tourActive;
+    hint.style.display = (isCutaway || inRoom || tourActive) ? 'none' : '';
+    if (isCutaway) {
+      const flIdx = Number(currentView.slice(1));
+      const fl = plan.floors[flIdx];
+      if (fl) {
+        fdCurCode.textContent = fl.code || (fl.isRooftop ? 'R' : String(fl.index));
+        fdCurName.textContent = fl.shortLabel ? (fl.shortLabel[0] + fl.shortLabel.slice(1).toLowerCase()) : fl.name;
+      }
+      fdMenu.querySelectorAll('.fd-option').forEach((o) => o.classList.toggle('active', o.dataset.view === currentView));
+    }
+    hotspotPreview.hidden = true;
+  }
+
+  function setView(view, instant = false) {
+    setTour(false);
+    buildAnim = null;
+    buildToast.hidden = true;
+    fdMenu.hidden = true;
+    if (activeRoomItem) closeRoom(true);
+    currentView = view;
+    manualMode = instant;
+    applyCutawayForView(view);
+    const gc = getViewCamera(view);
+    camera.fov = gc.fov;
+    camera.updateProjectionMatrix();
+    if (instant) {
+      camGoalPos = null; camGoalLook = null;
+      camera.position.set(...gc.pos);
+      setLookAt(gc.lookAt, true);
+      applyEuler();
+    } else {
+      camGoalPos = new THREE.Vector3(...gc.pos);
+      camGoalLook = new THREE.Vector3(...gc.lookAt);
+    }
+    syncViewChrome();
+    updateHotspotPositions();
+  }
+
+  function openRoom(roomId, instant = false) {
+    const item = roomItemsList.find((x) => x.id === roomId);
+    if (!item) return;
+    setTour(false);
+    dismissHint();
+    hotspotPreview.hidden = true;
+    if (!activeRoomItem) prevViewBeforeRoom = currentView;
+    activeRoomItem = item;
+    manualMode = instant;
+    applyCutawayForView('arrival'); // show full ceiling & chandelier inside 360° room!
+    if (item.openDrawers && sceneState) {
+      sceneState.interactables.forEach((it) => { if (it.labelOpen.includes('drawer')) { it.open = true; if (instant) { it.progress = 0.85; it.update(1); } } });
+    }
+    roomZoomFov = window.innerWidth / window.innerHeight < 1 ? 68 : 58;
+    camera.fov = roomZoomFov; camera.updateProjectionMatrix();
+    camGoalPos = null; camGoalLook = null;
+    camera.position.set(...item.camPos);
+    setLookAt(item.lookAt, true);
+    applyEuler();
+
+    rmCrumb.textContent = `${plan.name.toUpperCase()} · ${item.floorLabel} · ROOM ${item.num}`;
+    rmTitle.textContent = item.name;
+    rmSub.textContent = item.subtitle;
+    roomModal.hidden = false;
+    roomBackdrop.hidden = false;
+    syncViewChrome();
+    hotspotLayer.style.display = 'none';
+    updateCompass();
+  }
+
+  function closeRoom(skipRestore = false) {
+    activeRoomItem = null;
+    roomModal.hidden = true;
+    roomBackdrop.hidden = true;
+    if (!skipRestore) setView(prevViewBeforeRoom, false);
+  }
+
+  function stepRoom(delta) {
+    if (!activeRoomItem) return;
+    const idx = roomItemsList.findIndex((x) => x.id === activeRoomItem.id);
+    const next = roomItemsList[(idx + delta + roomItemsList.length) % roomItemsList.length];
+    if (next) openRoom(next.id, false);
+  }
+
+  function updateCompass() {
+    if (!activeRoomItem) return;
+    const deg = ((-yaw * 180) / Math.PI % 360 + 360) % 360;
+    compassDeg.textContent = `${Math.round(deg)}°`;
+    compassWedge.setAttribute('transform', `rotate(${deg.toFixed(1)} 32 32)`);
   }
 
   function loadPlanIntoScene(newPlan, animateBuild = false) {
     plan = newPlan;
     setTour(false);
-    walkTarget = null;
-    camGoalPos = null;
-    camGoalLook = null;
-    manualMode = false;
-    hovered = null;
-    if (tooltip) tooltip.hidden = true;
+    activeRoomItem = null;
+    roomModal.hidden = true;
+    roomBackdrop.hidden = true;
+    hoveredInteractable = null;
+    tooltip.hidden = true;
+    hotspotPreview.hidden = true;
+    camGoalPos = null; camGoalLook = null;
+
     brandName.textContent = plan.name;
+    brandTagline.textContent = plan.tagline || `${plan.floors.length}-LEVEL RESIDENCE`;
+    arrivalTitle.textContent = `Explore ${plan.name}`;
+
     sceneState = buildCompleteResidence(rootGroup, tex, plan);
     rebuildPracticalLights();
-    applyMode(currentMode);
+    roomItemsList = buildRoomItemsList();
+    roomThumbs = {};
+    buildNavAndDropdown();
+    buildHotspotDOM();
 
-    floorRail.innerHTML = '';
-    const mkFloorBtn = (label, val) => {
-      const b = document.createElement('button');
-      b.type = 'button'; b.dataset.floor = String(val); b.textContent = label;
-      b.addEventListener('click', () => {
-        buildAnim = null; buildToast.hidden = true;
-        applyFloorVisibility(val);
-        if (val !== 'all') {
-          const vp = plan.viewpoints.find((v) => v.floorIndex === Number(val));
-          if (vp) smoothJumpTo(vp);
-        } else {
-          const aerial = plan.viewpoints.find((v) => v.id === 'aerial');
-          if (aerial) smoothJumpTo(aerial);
-        }
-      });
-      floorRail.appendChild(b);
-    };
-    plan.floors.slice().reverse().forEach((fl) => mkFloorBtn(fl.isRooftop ? 'Roof' : (fl.index === 0 ? 'G' : `F${fl.index}`), fl.index));
-    if (plan.floors.length > 1) mkFloorBtn('All', 'all');
-    applyFloorVisibility('all');
+    const fp = plan.footprint;
+    const hw = Math.max(Math.abs(fp.xMin), Math.abs(fp.xMax));
+    const hd = Math.max(Math.abs(fp.zMin), Math.abs(fp.zMax));
+    orbitRadius = Math.max(24, Math.hypot(hw, hd) * 2.75);
+    targetOrbitRadius = orbitRadius;
 
-    // Places drawer
-    placesList.innerHTML = '';
-    const groups = [...new Set(plan.viewpoints.map((v) => v.group))];
-    groups.forEach((gName) => {
-      const t = document.createElement('div'); t.className = 'places-group-title'; t.textContent = gName;
-      placesList.appendChild(t);
-      const grid = document.createElement('div'); grid.className = 'places-grid';
-      plan.viewpoints.filter((v) => v.group === gName).forEach((vp) => {
-        const b = document.createElement('button');
-        b.type = 'button'; b.className = 'place-item'; b.textContent = vp.name;
-        b.addEventListener('click', () => { smoothJumpTo(vp); placesDrawer.hidden = true; });
-        grid.appendChild(b);
-      });
-      placesList.appendChild(grid);
-    });
+    applyTimeOfDay(currentHour);
+    captureRoomThumbnails();
 
-    // Multi-floor minimap tabs
-    planTabs.innerHTML = '';
-    minimapFloorIdx = 0;
-    plan.floors.forEach((fl, idx) => {
-      const t = document.createElement('button');
-      t.type = 'button'; t.className = `plan-tab${idx === 0 ? ' active' : ''}`; t.textContent = fl.name;
-      t.addEventListener('click', () => {
-        minimapFloorIdx = idx;
-        planTabs.querySelectorAll('.plan-tab').forEach((el, k) => el.classList.toggle('active', k === idx));
-        drawMinimap();
-      });
-      planTabs.appendChild(t);
-    });
-
-    // Continuous Agent Tour spline
+    // Tour spline
     const stops = plan.tourStops;
     tourPosCurve = new THREE.CatmullRomCurve3(stops.map((s) => new THREE.Vector3(...s.pos)), false, 'catmullrom', 0.35);
     tourLookCurve = new THREE.CatmullRomCurve3(stops.map((s) => new THREE.Vector3(...s.lookAt)), false, 'catmullrom', 0.35);
-    tourDuration = Math.max(24, stops.length * 4.2);
+    tourDuration = Math.max(26, stops.length * 4.4);
 
     if (animateBuild) {
-      // Floor-by-floor animated construction sequence!
+      currentView = 'exterior';
       sceneState.floorGroups.forEach((fg) => { fg.visible = false; fg.scale.y = 0.01; });
+      sceneState.ceilingGroups.forEach((cg) => { cg.visible = true; });
       sceneState.stairGroups.forEach((sg) => { sg.visible = false; sg.scale.y = 0.01; });
       const topY = plan.floors[plan.floors.length - 1].elevationY + 3;
-      const hw = Math.abs(plan.footprint.xMax);
-      const hd = Math.abs(plan.footprint.zMax);
-      camera.position.set(-hw - 8.5, topY + 6.5, -hd - 10.5);
+      camera.position.set(-hw - 8.5, topY + 6.5, -hd - 11.0);
       setLookAt([0, topY * 0.35, 0], true);
       applyEuler();
       buildToast.hidden = false;
       buildToastText.textContent = `Building ${plan.floors[0].name}…`;
-      buildAnim = { elapsed: 0, perFloor: 1.05, total: plan.floors.length };
+      buildAnim = { elapsed: 0, perFloor: 0.95, total: plan.floors.length };
+      syncViewChrome();
     } else {
-      const startVp = plan.viewpoints.find((v) => v.id === 'gallery') || plan.viewpoints[0];
-      camera.position.set(...startVp.pos);
-      setLookAt(startVp.lookAt, true);
-      currentFloorIdx = startVp.floorIndex || 0;
+      setView('arrival', false);
+      const gc = getViewCamera('arrival');
+      camera.position.set(...gc.pos);
+      setLookAt(gc.lookAt, true);
       applyEuler();
+      camGoalPos = null; camGoalLook = null;
+      updateHotspotPositions();
     }
-    updateRoomHUD();
   }
 
-  function resolveCollisions(nx, nz, flIdx) {
-    let x = THREE.MathUtils.clamp(nx, -34, 34);
-    let z = THREE.MathUtils.clamp(nz, -plan.footprint.zMax - 12, plan.footprint.zMax + 18);
-    const fl = plan.floors[flIdx];
-    if (!fl || fl.isRooftop) return [x, z];
-    fl.walls.forEach((w) => {
-      const [sx, sz] = w.start, [ex, ez] = w.end;
-      const dx = ex - sx, dz = ez - sz, len = Math.hypot(dx, dz);
-      if (len < 0.01) return;
-      const ux = dx / len, uz = dz / len;
-      const ops = (w.openings || []).filter((o) => o.type === 'door' && o.sill <= 0.05).sort((a, b) => a.offset - b.offset);
-      const segs = []; let cur = 0;
-      ops.forEach((o) => { if (o.offset > cur + 0.01) segs.push([cur, o.offset]); cur = o.offset + o.width; });
-      if (cur < len - 0.01) segs.push([cur, len]);
-      const halfT = w.t * 0.5 + PLAYER_R;
-      segs.forEach(([a, b]) => {
-        const ax = sx + ux * a, az = sz + uz * a, bx = sx + ux * b, bz = sz + uz * b;
-        const abx = bx - ax, abz = bz - az;
-        const t = THREE.MathUtils.clamp(((x - ax) * abx + (z - az) * abz) / (abx * abx + abz * abz), 0, 1);
-        const ddx = x - (ax + abx * t), ddz = z - (az + abz * t);
-        const dist = Math.hypot(ddx, ddz);
-        if (dist < halfT && dist > 1e-5) { x += (ddx / dist) * (halfT - dist); z += (ddz / dist) * (halfT - dist); }
-      });
-    });
-    return [x, z];
-  }
-
-  function updateRoomHUD() {
-    const y = camera.position.y;
-    let bestFl = plan.floors[0];
-    plan.floors.forEach((fl) => { if (y >= fl.elevationY - 0.4) bestFl = fl; });
-    currentFloorIdx = bestFl.index;
-    const x = camera.position.x, z = camera.position.z;
-    const rm = bestFl.rooms.find((r) => x >= r.bounds[0] && x <= r.bounds[1] && z >= r.bounds[2] && z <= r.bounds[3]);
-    if (rm) {
-      roomBadge.textContent = plan.floors.length > 1 ? `${bestFl.name} · ${rm.name}` : rm.name;
-      audio.setOutdoorMix(bestFl.isRooftop ? 1.0 : 0.0);
-      return rm.type === 'bedroom' || rm.type === 'dining' || rm.type === 'master_bedroom' ? 'wood' : 'stone';
-    }
-    roomBadge.textContent = z < -plan.footprint.zMax ? 'Pool Terrace' : 'Coastal Lane';
-    audio.setOutdoorMix(1.0);
-    return 'outdoor';
-  }
-
-  function setTour(active, startFrom = null) {
+  function setTour(active) {
     tourActive = active;
     btnTour.classList.toggle('active', active);
     icoPlay.style.display = active ? 'none' : '';
     icoPause.style.display = active ? '' : 'none';
+    tourBtnLabel.textContent = active ? 'Pause' : 'Tour';
     agentCard.hidden = !active;
     if (active) {
       buildAnim = null; buildToast.hidden = true;
-      applyFloorVisibility('all');
-      walkTarget = null; camGoalPos = null; camGoalLook = null;
+      if (activeRoomItem) { activeRoomItem = null; roomModal.hidden = true; roomBackdrop.hidden = true; }
+      applyCutawayForView('arrival');
+      arrivalStrip.hidden = true;
+      floorDropdown.hidden = true;
+      hotspotPreview.hidden = true;
+      camGoalPos = null; camGoalLook = null;
       dismissHint();
-      if (startFrom !== null) tourTime = startFrom;
-      else if (tourStopIdx < 0) tourTime = 0;
+      if (tourStopIdx < 0) tourTime = 0;
       tourStopIdx = -1;
       syncTourUI(tourTime / tourDuration);
     } else {
       audio.stopSpeech();
+      syncViewChrome();
     }
   }
 
@@ -372,82 +753,12 @@ function init() {
       agentFloorTag.textContent = flName;
       agentRoomTitle.textContent = st.room;
       agentCaption.textContent = st.caption;
-      roomBadge.textContent = `${flName} · ${st.room}`;
       if (st.openDrawers && sceneState) {
         sceneState.interactables.forEach((it) => { if (it.labelOpen.includes('drawer')) it.open = true; });
       }
       audio.speak(`${st.room}. ${st.caption}`);
     }
   }
-
-  function smoothJumpTo(vp) {
-    setTour(false); walkTarget = null; scrollVel = 0;
-    applyFloorVisibility('all');
-    camGoalPos = new THREE.Vector3(...vp.pos);
-    camGoalLook = new THREE.Vector3(...vp.lookAt);
-    currentFloorIdx = vp.floorIndex || 0;
-  }
-
-  function drawMinimap() {
-    if (planModal.hidden) return;
-    const ctx = minimapCanvas.getContext('2d');
-    const W = minimapCanvas.width, H = minimapCanvas.height;
-    const fp = plan.footprint, pad = 2.6;
-    const x0 = fp.xMin - pad, x1 = fp.xMax + pad, z0 = fp.zMin - pad, z1 = fp.zMax + pad;
-    const sx = (x) => ((x - x0) / (x1 - x0)) * W;
-    const sz = (z) => ((z - z0) / (z1 - z0)) * H;
-    ctx.fillStyle = '#f7f4ee'; ctx.fillRect(0, 0, W, H);
-    const fl = plan.floors[minimapFloorIdx] || plan.floors[0];
-    fl.rooms.forEach((r) => {
-      ctx.fillStyle = r.floorMat === 'oak' ? '#e5d4bc' : r.floorMat === 'deck' ? '#dfd4c1' : '#efe9df';
-      ctx.fillRect(sx(r.bounds[0]), sz(r.bounds[2]), sx(r.bounds[1]) - sx(r.bounds[0]), sz(r.bounds[3]) - sz(r.bounds[2]));
-    });
-    if (fl.stairHole) {
-      const h = fl.stairHole;
-      ctx.fillStyle = '#d3c8b6';
-      ctx.fillRect(sx(h.xMin), sz(h.zMin), sx(h.xMax) - sx(h.xMin), sz(h.zMax) - sz(h.zMin));
-      ctx.strokeStyle = '#6c6052'; ctx.lineWidth = 1.5;
-      for (let k = 0; k < 7; k++) {
-        const yy = sz(h.zMin + (k / 7) * (h.zMax - h.zMin));
-        ctx.beginPath(); ctx.moveTo(sx(h.xMin), yy); ctx.lineTo(sx(h.xMax), yy); ctx.stroke();
-      }
-    }
-    ctx.strokeStyle = '#25211d'; ctx.lineCap = 'square';
-    fl.walls.forEach((w) => {
-      ctx.lineWidth = Math.max(4, w.t * 22);
-      ctx.beginPath(); ctx.moveTo(sx(w.start[0]), sz(w.start[1])); ctx.lineTo(sx(w.end[0]), sz(w.end[1])); ctx.stroke();
-      (w.openings || []).forEach((o) => {
-        const dx = w.end[0] - w.start[0], dz = w.end[1] - w.start[1], l = Math.hypot(dx, dz), ux = dx / l, uz = dz / l;
-        ctx.strokeStyle = o.type === 'window' ? '#5ea3b0' : '#bc6d49'; ctx.lineWidth = 4;
-        ctx.beginPath(); ctx.moveTo(sx(w.start[0] + ux * o.offset), sz(w.start[1] + uz * o.offset));
-        ctx.lineTo(sx(w.start[0] + ux * (o.offset + o.width)), sz(w.start[1] + uz * (o.offset + o.width))); ctx.stroke();
-        ctx.strokeStyle = '#25211d';
-      });
-    });
-    ctx.fillStyle = '#2e2923'; ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center';
-    fl.rooms.forEach((r) => ctx.fillText(r.name, sx(0.5 * (r.bounds[0] + r.bounds[1])), sz(0.5 * (r.bounds[2] + r.bounds[3]))));
-    const px = sx(camera.position.x), pz = sz(camera.position.z);
-    const ang = Math.atan2(-Math.cos(yaw), -Math.sin(yaw));
-    ctx.fillStyle = 'rgba(184,100,67,0.28)';
-    ctx.beginPath(); ctx.moveTo(px, pz); ctx.arc(px, pz, 30, ang - 0.5, ang + 0.5); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#b86443'; ctx.beginPath(); ctx.arc(px, pz, 6, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
-  }
-
-  minimapCanvas.addEventListener('click', (e) => {
-    const rect = minimapCanvas.getBoundingClientRect();
-    const u = (e.clientX - rect.left) / rect.width, v = (e.clientY - rect.top) / rect.height;
-    const fp = plan.footprint, pad = 2.6;
-    const wx = (fp.xMin - pad) + u * (fp.xMax - fp.xMin + pad * 2);
-    const wz = (fp.zMin - pad) + v * (fp.zMax - fp.zMin + pad * 2);
-    const fl = plan.floors[minimapFloorIdx] || plan.floors[0];
-    const [cx, cz] = resolveCollisions(wx, wz, fl.index);
-    setTour(false); walkTarget = null;
-    applyFloorVisibility('all');
-    camGoalPos = new THREE.Vector3(cx, fl.elevationY + EYE_H, cz);
-    camGoalLook = null;
-    planModal.hidden = true;
-  });
 
   // ── SCAN PDF & FLOOR PLAN STUDIO ──────────────────────────────────────────
   const uploadModal = document.getElementById('upload-modal');
@@ -465,12 +776,12 @@ function init() {
   const inpName = document.getElementById('inp-name');
   const inpStyle = document.getElementById('inp-style');
 
-  const scannedFloors = []; // { label, fileName, canvas, textItems, spec }
+  const scannedFloors = [];
   let selectedSlotIdx = 0;
 
   async function reparseSlot(idx) {
     const slot = scannedFloors[idx];
-    if (!slot || !slot.canvas) return;
+    if (!slot?.canvas) return;
     slot.spec = await analyzeFloorSource(slot.canvas, {
       threshold: Number(inpThresh.value),
       widthM: Number(inpWidth.value),
@@ -488,32 +799,23 @@ function init() {
     const ctx = previewCanvas.getContext('2d');
     const W = previewCanvas.width, H = previewCanvas.height;
     ctx.fillStyle = '#faf7f2'; ctx.fillRect(0, 0, W, H);
-    if (!slot || !slot.canvas) return;
-    // Draw cropped wall view aligned cleanly to the real floor scan box
+    if (!slot?.canvas) return;
     const [cx0, cy0, cw, ch] = slot.spec?.cropNorm || [0, 0, 1, 1];
-    ctx.drawImage(
-      slot.canvas,
-      cx0 * slot.canvas.width, cy0 * slot.canvas.height, cw * slot.canvas.width, ch * slot.canvas.height,
-      14, 14, W - 28, H - 28
-    );
+    ctx.drawImage(slot.canvas, cx0 * slot.canvas.width, cy0 * slot.canvas.height, cw * slot.canvas.width, ch * slot.canvas.height, 14, 14, W - 28, H - 28);
     if (!slot.spec) return;
     const hw = slot.spec.widthM * 0.5, hd = slot.spec.depthM * 0.5;
     const sx = (x) => 14 + ((x + hw) / slot.spec.widthM) * (W - 28);
     const sz = (z) => 14 + ((z + hd) / slot.spec.depthM) * (H - 28);
-
     slot.spec.rooms.forEach((r) => {
       const rx0 = sx(r.bounds[0]), rz0 = sz(r.bounds[2]);
       const rw = sx(r.bounds[1]) - rx0, rh = sz(r.bounds[3]) - rz0;
-      ctx.fillStyle = 'rgba(212,148,104,0.22)';
-      ctx.fillRect(rx0, rz0, rw, rh);
+      ctx.fillStyle = 'rgba(212,148,104,0.22)'; ctx.fillRect(rx0, rz0, rw, rh);
       ctx.strokeStyle = 'rgba(184,108,70,0.85)'; ctx.lineWidth = 1.5; ctx.strokeRect(rx0, rz0, rw, rh);
       ctx.font = 'bold 11px system-ui'; ctx.textAlign = 'center';
       const tw = ctx.measureText(r.name).width + 12;
       const lx = rx0 + rw * 0.5, ly = rz0 + rh * 0.5;
-      ctx.fillStyle = 'rgba(255,252,247,0.9)';
-      ctx.fillRect(lx - tw * 0.5, ly - 9, tw, 18);
-      ctx.fillStyle = '#1b1713';
-      ctx.fillText(r.name, lx, ly + 4);
+      ctx.fillStyle = 'rgba(255,252,247,0.92)'; ctx.fillRect(lx - tw * 0.5, ly - 9, tw, 18);
+      ctx.fillStyle = '#1b1713'; ctx.fillText(r.name, lx, ly + 4);
     });
     ctx.strokeStyle = '#161310'; ctx.lineWidth = 3.2; ctx.lineCap = 'square';
     slot.spec.walls.forEach((w) => {
@@ -527,20 +829,21 @@ function init() {
     detectedRoomsEl.innerHTML = '';
     if (!slot?.spec) return;
     slot.spec.rooms.forEach((rm) => {
-      const chip = document.createElement('div');
-      chip.className = 'room-chip';
-      const span = document.createElement('span');
-      span.textContent = rm.name;
+      const chip = document.createElement('div'); chip.className = 'room-chip';
+      const span = document.createElement('span'); span.textContent = rm.name;
       const sel = document.createElement('select');
       ROOM_TYPE_OPTIONS.forEach((opt) => {
-        const o = document.createElement('option');
-        o.value = opt.value; o.textContent = opt.label;
+        const o = document.createElement('option'); o.value = opt.value; o.textContent = opt.label;
         if (rm.type === opt.value) o.selected = true;
         sel.appendChild(o);
       });
       sel.addEventListener('change', () => {
         rm.type = sel.value;
-        rm.floorMat = (rm.type === 'bedroom' || rm.type === 'master_bedroom' || rm.type === 'dining' || rm.type === 'office' || rm.type === 'lounge') ? 'oak' : (rm.type === 'rooftop' ? 'deck' : 'travertine');
+        rm.floorMat = rm.type === 'garage'
+          ? 'darkstone'
+          : (rm.type === 'bedroom' || rm.type === 'master_bedroom' || rm.type === 'dining' || rm.type === 'office' || rm.type === 'lounge' || rm.type === 'closet')
+          ? 'oak'
+          : (rm.type === 'rooftop' ? 'deck' : 'travertine');
         const labelOpt = ROOM_TYPE_OPTIONS.find((o) => o.value === rm.type);
         if (labelOpt) { rm.name = labelOpt.label; span.textContent = rm.name; }
         drawUploadPreview(slot);
@@ -579,8 +882,7 @@ function init() {
       });
       row.querySelector('input[type="file"]').addEventListener('change', async (e) => {
         const f = e.target.files?.[0];
-        if (!f) return;
-        await ingestFileIntoSlot(f, idx);
+        if (f) await ingestFileIntoSlot(f, idx);
       });
       row.querySelector('.slot-del-btn').addEventListener('click', () => {
         scannedFloors.splice(idx, 1);
@@ -591,7 +893,7 @@ function init() {
           renderDetectedRooms(scannedFloors[selectedSlotIdx]);
         } else {
           const ctx = previewCanvas.getContext('2d');
-          ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, previewCanvas.width, previewCanvas.height);
+          ctx.fillStyle = '#faf7f2'; ctx.fillRect(0, 0, previewCanvas.width, previewCanvas.height);
           detectedRoomsEl.innerHTML = '';
           parseStatus.textContent = 'Drop a PDF or image to preview detected walls & rooms';
         }
@@ -629,33 +931,18 @@ function init() {
         if (isPdfFile(file)) {
           parseStatus.textContent = `Opening PDF ${file.name}…`;
           const buf = await file.arrayBuffer();
-          const pages = await scanPdfDocument(buf, {
-            maxPages: 5,
-            onProgress: (p, n, msg) => { parseStatus.textContent = msg; },
-          });
+          const pages = await scanPdfDocument(buf, { maxPages: 5, onProgress: (_, __, msg) => { parseStatus.textContent = msg; } });
           pages.forEach((pg) => {
-            scannedFloors.push({
-              label: pg.suggestedLabel,
-              fileName: `${file.name} · Page ${pg.pageNumber}/${pg.totalPages}`,
-              canvas: pg.canvas,
-              textItems: pg.textItems,
-              spec: null,
-            });
+            scannedFloors.push({ label: pg.suggestedLabel, fileName: `${file.name} · Page ${pg.pageNumber}/${pg.totalPages}`, canvas: pg.canvas, textItems: pg.textItems, spec: null });
           });
         } else {
           parseStatus.textContent = `Scanning image ${file.name}…`;
           const imgData = await loadImageToCanvas(file);
           const idx = scannedFloors.length;
-          scannedFloors.push({
-            label: idx === 0 ? 'Ground floor' : `Floor ${idx + 1}`,
-            fileName: file.name,
-            canvas: imgData.canvas,
-            textItems: [],
-            spec: null,
-          });
+          scannedFloors.push({ label: idx === 0 ? 'Ground floor' : `Floor ${idx + 1}`, fileName: file.name, canvas: imgData.canvas, textItems: [], spec: null });
         }
       }
-      inpName.value = files[0].name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 32) || 'My PDF Building';
+      inpName.value = files[0].name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 32) || 'My PDF Residence';
       selectedSlotIdx = 0;
       for (let i = 0; i < scannedFloors.length; i++) await reparseSlot(i);
       renderFloorSlots();
@@ -666,14 +953,10 @@ function init() {
     }
   }
 
-  multiInput.addEventListener('change', (e) => {
-    if (e.target.files?.length) ingestMultiFiles(e.target.files);
-  });
+  multiInput.addEventListener('change', (e) => { if (e.target.files?.length) ingestMultiFiles(e.target.files); });
   ['dragover', 'dragenter'].forEach((ev) => mainDropzone.addEventListener(ev, (e) => { e.preventDefault(); mainDropzone.classList.add('dragover'); }));
   ['dragleave', 'drop'].forEach((ev) => mainDropzone.addEventListener(ev, (e) => { e.preventDefault(); mainDropzone.classList.remove('dragover'); }));
-  mainDropzone.addEventListener('drop', (e) => {
-    if (e.dataTransfer?.files?.length) ingestMultiFiles(e.dataTransfer.files);
-  });
+  mainDropzone.addEventListener('drop', (e) => { if (e.dataTransfer?.files?.length) ingestMultiFiles(e.dataTransfer.files); });
 
   document.getElementById('btn-add-floor').addEventListener('click', () => {
     if (scannedFloors.length >= 5) return;
@@ -691,8 +974,8 @@ function init() {
   document.querySelectorAll('.preset-btn').forEach((btn) => btn.addEventListener('click', () => {
     document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
-    loadPlanIntoScene(buildPresetPlan(btn.dataset.preset), true);
     uploadModal.hidden = true;
+    loadPlanIntoScene(buildPresetPlan(btn.dataset.preset), true);
   }));
 
   document.getElementById('btn-build-3d').addEventListener('click', async () => {
@@ -705,18 +988,13 @@ function init() {
     for (let i = 0; i < validSlots.length; i++) {
       const slot = validSlots[i];
       if (!slot.spec) {
-        slot.spec = await analyzeFloorSource(slot.canvas, {
-          threshold: Number(inpThresh.value),
-          widthM: Number(inpWidth.value),
-          floorIndex: i,
-          textItems: slot.textItems || [],
-        });
+        slot.spec = await analyzeFloorSource(slot.canvas, { threshold: Number(inpThresh.value), widthM: Number(inpWidth.value), floorIndex: i, textItems: slot.textItems || [] });
       }
       slot.spec.label = slot.label;
       specs.push(slot.spec);
     }
     const customPlan = buildPlanFromUploads({
-      name: inpName.value.trim() || 'My PDF Building',
+      name: inpName.value.trim() || 'My PDF Residence',
       style: inpStyle.value,
       includeRooftop: inpRooftop.checked,
       floorHeight: Number(inpHeight.value),
@@ -728,110 +1006,111 @@ function init() {
 
   renderFloorSlots();
 
-  // Wire HUD buttons
+  // Wire primary HUD
+  document.getElementById('brand-lockup').addEventListener('click', () => setView('arrival', false));
   document.getElementById('btn-upload-open').addEventListener('click', () => { uploadModal.hidden = false; uploadModal.scrollTop = 0; });
   document.getElementById('close-upload').addEventListener('click', () => { uploadModal.hidden = true; });
-  document.querySelectorAll('.mode-pill button').forEach((b) => b.addEventListener('click', () => applyMode(b.dataset.mode)));
+  fdTrigger.addEventListener('click', (e) => { e.stopPropagation(); fdMenu.hidden = !fdMenu.hidden; });
+  window.addEventListener('click', (e) => { if (!floorDropdown.contains(e.target)) fdMenu.hidden = true; });
+  timeSlider.addEventListener('input', () => { dismissHint(); applyTimeOfDay(Number(timeSlider.value)); });
+  timeSlider.addEventListener('change', () => { if (!activeRoomItem && !buildAnim) captureRoomThumbnails(); });
   btnTour.addEventListener('click', () => setTour(!tourActive));
   document.getElementById('agent-stop').addEventListener('click', () => setTour(false));
-  document.getElementById('agent-prev').addEventListener('click', () => {
-    tourTime = Math.max(0, tourTime - tourDuration / plan.tourStops.length);
-    tourStopIdx = -1; syncTourUI(tourTime / tourDuration);
-  });
-  document.getElementById('agent-next').addEventListener('click', () => {
-    tourTime = (tourTime + tourDuration / plan.tourStops.length) % tourDuration;
-    tourStopIdx = -1; syncTourUI(tourTime / tourDuration);
-  });
+  document.getElementById('agent-prev').addEventListener('click', () => { tourTime = Math.max(0, tourTime - tourDuration / plan.tourStops.length); tourStopIdx = -1; syncTourUI(tourTime / tourDuration); });
+  document.getElementById('agent-next').addEventListener('click', () => { tourTime = (tourTime + tourDuration / plan.tourStops.length) % tourDuration; tourStopIdx = -1; syncTourUI(tourTime / tourDuration); });
+  document.getElementById('rm-close').addEventListener('click', () => closeRoom(false));
+  document.getElementById('rm-prev').addEventListener('click', () => stepRoom(-1));
+  document.getElementById('rm-next').addEventListener('click', () => stepRoom(1));
   document.getElementById('btn-sound').addEventListener('click', () => {
     const on = audio.toggle();
     document.getElementById('ico-sound-on').style.display = on ? '' : 'none';
     document.getElementById('ico-sound-off').style.display = on ? 'none' : '';
   });
-  document.getElementById('btn-places').addEventListener('click', () => { placesDrawer.hidden = !placesDrawer.hidden; });
-  document.getElementById('close-places').addEventListener('click', () => { placesDrawer.hidden = true; });
-  document.getElementById('btn-plan').addEventListener('click', () => { planModal.hidden = false; drawMinimap(); });
-  document.getElementById('close-plan').addEventListener('click', () => { planModal.hidden = true; });
-  document.getElementById('btn-fullscreen').addEventListener('click', () => {
-    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
-    else document.exitFullscreen?.();
-  });
 
-  // Smooth scrolling, inertial wheel dolly & drag look
+  // Pointer & wheel interaction
   const raycaster = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
-  const keys = new Set();
   let dragging = false, dragDist = 0, lastX = 0, lastY = 0;
   const dismissHint = () => hint.classList.add('hidden');
 
   canvas.addEventListener('wheel', (e) => {
-    if (!uploadModal.hidden || !planModal.hidden) return;
+    if (!uploadModal.hidden) return;
     e.preventDefault();
-    dismissHint(); setTour(false); camGoalPos = null; camGoalLook = null; walkTarget = null;
-    scrollVel += THREE.MathUtils.clamp(-e.deltaY * 0.012, -3.5, 3.5);
+    dismissHint();
+    if (activeRoomItem) {
+      roomZoomFov = THREE.MathUtils.clamp(roomZoomFov + e.deltaY * 0.025, 38, 76);
+      camera.fov = roomZoomFov; camera.updateProjectionMatrix();
+    } else if (currentView === 'exterior') {
+      targetOrbitRadius = THREE.MathUtils.clamp(targetOrbitRadius + e.deltaY * 0.03, 13, 62);
+    } else if (currentView.startsWith('f')) {
+      camera.position.y = THREE.MathUtils.clamp(camera.position.y + e.deltaY * 0.02, 10, 42);
+    }
   }, { passive: false });
 
-  function checkHover(cx, cy) {
-    if (!sceneState) return;
+  function checkInteractHover(cx, cy) {
+    if (!sceneState || !activeRoomItem) { hoveredInteractable = null; tooltip.hidden = true; canvas.classList.remove('pointer-interact'); return; }
     ndc.x = (cx / window.innerWidth) * 2 - 1;
     ndc.y = -(cy / window.innerHeight) * 2 + 1;
     raycaster.setFromCamera(ndc, camera);
     const meshes = sceneState.interactables.flatMap((it) => it.hitMeshes);
     const hits = raycaster.intersectObjects(meshes, false);
     if (hits.length && hits[0].distance < 7.5) {
-      hovered = hits[0].object.userData.interactable;
-      tooltip.textContent = hovered.open ? hovered.labelClose : hovered.labelOpen;
+      hoveredInteractable = hits[0].object.userData.interactable;
+      tooltip.textContent = hoveredInteractable.open ? hoveredInteractable.labelClose : hoveredInteractable.labelOpen;
       tooltip.style.left = `${cx}px`; tooltip.style.top = `${cy}px`;
       tooltip.hidden = false; canvas.classList.add('pointer-interact');
     } else {
-      hovered = null; tooltip.hidden = true; canvas.classList.remove('pointer-interact');
+      hoveredInteractable = null; tooltip.hidden = true; canvas.classList.remove('pointer-interact');
     }
   }
 
-  canvas.addEventListener('pointerdown', (e) => { dragging = true; dragDist = 0; lastX = e.clientX; lastY = e.clientY; dismissHint(); });
+  canvas.addEventListener('pointerdown', (e) => {
+    dragging = true; dragDist = 0; lastX = e.clientX; lastY = e.clientY;
+    dismissHint();
+  });
   window.addEventListener('pointermove', (e) => {
     if (dragging) {
       const dx = e.clientX - lastX, dy = e.clientY - lastY;
       dragDist += Math.hypot(dx, dy); lastX = e.clientX; lastY = e.clientY;
-      if (dragDist > 3) {
-        setTour(false); camGoalPos = null; camGoalLook = null;
-        targetYaw -= dx * 0.0046;
-        targetPitch = THREE.MathUtils.clamp(targetPitch - dy * 0.004, -1.25, 1.25);
-        renderer.setPixelRatio(1.0);
-      }
-    }
-    checkHover(e.clientX, e.clientY);
-  });
-  window.addEventListener('pointerup', (e) => {
-    if (!dragging) return; dragging = false;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    if (dragDist < 6) {
-      checkHover(e.clientX, e.clientY);
-      if (hovered) { hovered.open = !hovered.open; audio.playCabinet(hovered.open); }
-      else {
-        const flY = plan.floors[currentFloorIdx]?.elevationY || 0;
-        const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -flY);
-        ndc.x = (e.clientX / window.innerWidth) * 2 - 1; ndc.y = -(e.clientY / window.innerHeight) * 2 + 1;
-        raycaster.setFromCamera(ndc, camera);
-        const pt = new THREE.Vector3();
-        if (raycaster.ray.intersectPlane(plane, pt) && pt.distanceTo(camera.position) < 24) {
-          const [cx, cz] = resolveCollisions(pt.x, pt.z, currentFloorIdx);
-          setTour(false); camGoalPos = null; camGoalLook = null;
-          walkTarget = new THREE.Vector3(cx, flY + EYE_H, cz);
+      if (dragDist > 2) {
+        if (activeRoomItem) {
+          targetYaw -= dx * 0.0052;
+          targetPitch = THREE.MathUtils.clamp(targetPitch - dy * 0.0044, -1.15, 1.15);
+        } else if (currentView === 'exterior') {
+          setTour(false); manualMode = false;
+          targetOrbitTheta -= dx * 0.0055;
+          targetOrbitPhi = THREE.MathUtils.clamp(targetOrbitPhi - dy * 0.0048, 0.25, 1.42);
+        } else {
+          // Gentle look tilt on arrival/dollhouse
+          setTour(false); camGoalPos = null; camGoalLook = null; manualMode = false;
+          targetYaw -= dx * 0.0028;
+          targetPitch = THREE.MathUtils.clamp(targetPitch - dy * 0.0022, -1.45, 0.45);
         }
       }
     }
+    checkInteractHover(e.clientX, e.clientY);
   });
-  window.addEventListener('keydown', (e) => {
-    keys.add(e.code);
-    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
-      dismissHint(); setTour(false); walkTarget = null; camGoalPos = null; camGoalLook = null;
+  window.addEventListener('pointerup', (e) => {
+    if (!dragging) return;
+    dragging = false;
+    if (dragDist < 6 && activeRoomItem) {
+      checkInteractHover(e.clientX, e.clientY);
+      if (hoveredInteractable) { hoveredInteractable.open = !hoveredInteractable.open; audio.playCabinet(hoveredInteractable.open); }
     }
   });
-  window.addEventListener('keyup', (e) => keys.delete(e.code));
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (!uploadModal.hidden) uploadModal.hidden = true;
+      else if (activeRoomItem) closeRoom(false);
+    } else if (activeRoomItem && e.key === 'ArrowRight') stepRoom(1);
+    else if (activeRoomItem && e.key === 'ArrowLeft') stepRoom(-1);
+  });
   window.addEventListener('resize', () => {
-    const a = window.innerWidth / window.innerHeight;
-    camera.aspect = a; camera.fov = a < 1 ? 76 : 58; camera.updateProjectionMatrix();
+    camera.aspect = window.innerWidth / window.innerHeight;
+    if (!activeRoomItem) camera.fov = currentView.startsWith('f') ? (camera.aspect < 1 ? 58 : 48) : getBaseFov();
+    camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
+    updateHotspotPositions();
   });
 
   function stepFrame(dt, elapsed) {
@@ -841,36 +1120,31 @@ function init() {
       sceneState.interactables.forEach((it) => it.update(dt));
     }
 
-    // Animated floor-by-floor building rise!
     if (buildAnim && sceneState) {
       buildAnim.elapsed += dt;
       const curFl = Math.floor(buildAnim.elapsed / buildAnim.perFloor);
       sceneState.floorGroups.forEach((fg, idx) => {
-        const localT = (buildAnim.elapsed - idx * buildAnim.perFloor) / buildAnim.perFloor;
-        if (localT <= 0) { fg.visible = false; }
-        else {
-          fg.visible = true;
-          const e = 1 - Math.pow(1 - Math.min(1, localT * 1.15), 3);
-          fg.scale.y = Math.max(0.01, e);
-        }
+        const lt = (buildAnim.elapsed - idx * buildAnim.perFloor) / buildAnim.perFloor;
+        if (lt <= 0) fg.visible = false;
+        else { fg.visible = true; fg.scale.y = Math.max(0.01, 1 - Math.pow(1 - Math.min(1, lt * 1.15), 3)); }
       });
       sceneState.stairGroups.forEach((sg, idx) => {
-        const localT = (buildAnim.elapsed - (idx + 0.6) * buildAnim.perFloor) / (buildAnim.perFloor * 0.7);
-        sg.visible = localT > 0;
-        if (localT > 0) sg.scale.y = Math.max(0.01, 1 - Math.pow(1 - Math.min(1, localT), 3));
+        const lt = (buildAnim.elapsed - (idx + 0.55) * buildAnim.perFloor) / (buildAnim.perFloor * 0.7);
+        sg.visible = lt > 0;
+        if (lt > 0) sg.scale.y = Math.max(0.01, 1 - Math.pow(1 - Math.min(1, lt), 3));
       });
       if (curFl < buildAnim.total) {
         buildToastText.textContent = `Building ${plan.floors[curFl].name} (${curFl + 1}/${buildAnim.total})…`;
       } else {
         sceneState.floorGroups.forEach((fg) => { fg.visible = true; fg.scale.y = 1; });
         sceneState.stairGroups.forEach((sg) => { sg.visible = true; sg.scale.y = 1; });
-        buildToastText.textContent = `${plan.name} ready — press ▶ for guided tour!`;
-        setTimeout(() => { if (!buildAnim) buildToast.hidden = true; }, 2800);
         buildAnim = null;
+        buildToastText.textContent = `${plan.name} ready!`;
+        setView('arrival', false);
+        setTimeout(() => { if (!buildAnim) buildToast.hidden = true; }, 2200);
       }
     }
 
-    // Silky smooth exponential damping on camera look & wheel scroll
     const damp = 1 - Math.exp(-dt * 11);
     yaw += (targetYaw - yaw) * damp;
     pitch += (targetPitch - pitch) * damp;
@@ -879,71 +1153,58 @@ function init() {
       tourTime += dt;
       if (tourTime >= tourDuration) tourTime = 0;
       const u = tourTime / tourDuration;
-      camera.position.lerp(tourPosCurve.getPointAt(u), 1 - Math.exp(-dt * 7));
+      camera.position.lerp(tourPosCurve.getPointAt(u), 1 - Math.exp(-dt * 6.5));
       const lk = tourLookCurve.getPointAt(u);
       setLookAt([lk.x, lk.y, lk.z], false);
       syncTourUI(u);
       applyEuler();
-      updateRoomHUD();
-    } else if (!manualMode) {
-      // Smooth jump transition to any floor / room
-      if (camGoalPos) {
-        camera.position.lerp(camGoalPos, 1 - Math.exp(-dt * 5.2));
-        if (camGoalLook) setLookAt([camGoalLook.x, camGoalLook.y, camGoalLook.z], false);
-        if (camera.position.distanceTo(camGoalPos) < 0.06) camGoalPos = null;
-      }
-      // Inertial wheel dolly scrolling forward/backward
-      if (Math.abs(scrollVel) > 0.01) {
-        const fwd = new THREE.Vector3();
-        camera.getWorldDirection(fwd);
-        camera.position.addScaledVector(fwd, scrollVel * dt * 3.0);
-        if (camera.position.y < EYE_H - 0.1) camera.position.y = EYE_H;
-        scrollVel *= Math.exp(-dt * 6.5);
-      }
-      const px0 = camera.position.x, pz0 = camera.position.z;
-      const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
-      const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
-      const mv = new THREE.Vector3();
-      if (keys.has('KeyW') || keys.has('ArrowUp')) mv.add(fwd);
-      if (keys.has('KeyS') || keys.has('ArrowDown')) mv.sub(fwd);
-      if (keys.has('KeyD') || keys.has('ArrowRight')) mv.add(right);
-      if (keys.has('KeyA') || keys.has('ArrowLeft')) mv.sub(right);
-      if (mv.lengthSq() > 0) {
-        mv.normalize().multiplyScalar(3.6 * dt);
-        const [cx, cz] = resolveCollisions(camera.position.x + mv.x, camera.position.z + mv.z, currentFloorIdx);
-        camera.position.x = cx; camera.position.z = cz;
-      } else if (walkTarget) {
-        const to = new THREE.Vector3().subVectors(walkTarget, camera.position); to.y = 0;
-        if (to.length() < 0.08) walkTarget = null;
-        else {
-          to.normalize().multiplyScalar(Math.min(to.length(), 3.8 * dt));
-          const [cx, cz] = resolveCollisions(camera.position.x + to.x, camera.position.z + to.z, currentFloorIdx);
-          camera.position.x = cx; camera.position.z = cz;
+    } else if (!manualMode && !buildAnim) {
+      if (activeRoomItem) {
+        applyEuler();
+        updateCompass();
+      } else if (currentView === 'exterior') {
+        orbitTheta += (targetOrbitTheta - orbitTheta) * damp;
+        orbitPhi += (targetOrbitPhi - orbitPhi) * damp;
+        orbitRadius += (targetOrbitRadius - orbitRadius) * damp;
+        const gc = getViewCamera('exterior');
+        camera.position.lerp(new THREE.Vector3(...gc.pos), 1 - Math.exp(-dt * 6.5));
+        setLookAt(gc.lookAt, false);
+        applyEuler();
+      } else {
+        if (camGoalPos) {
+          camera.position.lerp(camGoalPos, 1 - Math.exp(-dt * 5.2));
+          if (camGoalLook) setLookAt([camGoalLook.x, camGoalLook.y, camGoalLook.z], false);
+          if (camera.position.distanceTo(camGoalPos) < 0.08) camGoalPos = null;
         }
+        applyEuler();
       }
-      applyEuler();
-      const surf = updateRoomHUD();
-      const dist = Math.hypot(camera.position.x - px0, camera.position.z - pz0);
-      if (dist > 0.001) audio.updateWalk(dist, surf);
     }
-    if (!planModal.hidden) drawMinimap();
+
+    updateHotspotPositions();
     renderer.render(scene, camera);
   }
 
   // Deterministic QA hooks
-  window.setMode = (m) => applyMode(m);
-  window.setFloor = (f) => applyFloorVisibility(f);
-  window.setViewpoint = (id) => {
-    const vp = plan.viewpoints.find((v) => v.id === id);
-    if (!vp) return;
-    dismissHint(); setTour(false); manualMode = true; buildAnim = null; buildToast.hidden = true;
-    applyFloorVisibility('all');
-    camera.position.set(...vp.pos); setLookAt(vp.lookAt, true); applyEuler(); updateRoomHUD();
-  };
-  window.openDrawers = (open = true) => {
-    sceneState?.interactables.forEach((it) => { if (it.labelOpen.includes('drawer')) { it.open = open; it.progress = open ? 0.85 : 0; it.update(1.0); } });
+  window.setView = (v) => setView(v, true);
+  window.setTimeOfDay = (h) => applyTimeOfDay(h);
+  window.openRoom = (id) => openRoom(id, true);
+  window.closeRoom = () => closeRoom(false);
+  window.hoverHotspot = (id) => {
+    const it = roomItemsList.find((x) => x.id === id);
+    const pin = hotspotLayer.querySelector(`.hotspot-pin[data-id="${id}"]`);
+    if (it && pin) showHotspotPreview(it, pin);
   };
   window.getFloorCount = () => plan.floors.length;
+  window.getHotspotIds = () => roomItemsList.map((r) => r.id);
+  window.finishBuild = () => {
+    if (buildAnim && sceneState) {
+      sceneState.floorGroups.forEach((fg) => { fg.visible = true; fg.scale.y = 1; });
+      sceneState.stairGroups.forEach((sg) => { sg.visible = true; sg.scale.y = 1; });
+      buildAnim = null;
+      buildToast.hidden = true;
+      setView('arrival', true);
+    }
+  };
   window.renderFrame = (t = 0) => stepFrame(0.016, t);
 
   loadPlanIntoScene(plan, false);

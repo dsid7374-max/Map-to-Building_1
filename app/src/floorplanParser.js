@@ -22,6 +22,9 @@ const ROOM_KEYWORDS = [
   { re: /office|study|library|work|studio/i, type: 'office', label: 'Study & Office' },
   { re: /stair|lift|elevator|landing/i, type: 'hall', label: 'Stair Hall' },
   { re: /foyer|entry|entrance|gallery|lobby|porch|veranda/i, type: 'gallery', label: 'Entrance Gallery' },
+  { re: /garage|parking|carport|car\s*park/i, type: 'garage', label: 'Garage' },
+  { re: /piano|music/i, type: 'piano', label: 'Piano Lounge' },
+  { re: /closet|wardrobe|dressing|walk[\s-]*in/i, type: 'closet', label: 'Walk-in Closet' },
   { re: /lounge|media|cinema|tv\s*room|den/i, type: 'lounge', label: 'Lounge' },
   { re: /terrace|balcony|deck|patio|sit[\s-]*out/i, type: 'rooftop', label: 'Terrace' },
 ];
@@ -30,8 +33,11 @@ export const ROOM_TYPE_OPTIONS = [
   { value: 'living', label: 'Living Room' },
   { value: 'kitchen', label: 'Kitchen & Island' },
   { value: 'dining', label: 'Dining Room' },
+  { value: 'garage', label: 'Garage' },
+  { value: 'piano', label: 'Piano Lounge' },
   { value: 'bedroom', label: 'Bedroom' },
   { value: 'master_bedroom', label: 'Primary Suite' },
+  { value: 'closet', label: 'Walk-in Closet' },
   { value: 'bath', label: 'Bathroom' },
   { value: 'office', label: 'Study & Office' },
   { value: 'lounge', label: 'Lounge' },
@@ -317,6 +323,7 @@ export async function analyzeFloorSource(sourceCanvas, options = {}) {
   const uRoles = ['master_bedroom', 'bedroom', 'lounge', 'office', 'bath', 'hall', 'bedroom', 'rooftop'];
   const defaultLabels = {
     living: 'Living Room', kitchen: 'Kitchen & Island', dining: 'Dining Room',
+    garage: 'Garage', piano: 'Piano Lounge', closet: 'Walk-in Closet',
     bedroom: 'Bedroom', master_bedroom: 'Primary Suite', bath: 'Bathroom',
     office: 'Study & Office', lounge: 'Lounge', gallery: 'Entrance Gallery', hall: 'Stair Hall', rooftop: 'Terrace',
   };
@@ -325,7 +332,11 @@ export async function analyzeFloorSource(sourceCanvas, options = {}) {
     const textHit = matchPdfRoomText(textItems, r.normBox);
     const type = textHit ? textHit.type : (floorIndex === 0 ? gRoles : uRoles)[i % 8];
     const name = textHit ? textHit.name : defaultLabels[type];
-    const floorMat = (type === 'bedroom' || type === 'master_bedroom' || type === 'dining' || type === 'office' || type === 'lounge') ? 'oak' : (type === 'rooftop' ? 'deck' : 'travertine');
+    const floorMat = type === 'garage'
+      ? 'darkstone'
+      : (type === 'bedroom' || type === 'master_bedroom' || type === 'dining' || type === 'office' || type === 'lounge' || type === 'closet')
+      ? 'oak'
+      : (type === 'rooftop' ? 'deck' : 'travertine');
     return {
       id: `f${floorIndex}_r${i}`,
       name,
@@ -370,14 +381,35 @@ export function buildPlanFromUploads({ name, style, includeRooftop, floorHeight,
       }
     : { xMin: hw - 2.1, xMax: hw - 0.45, zMin: hd - 2.9, zMax: hd - 0.35 };
 
+  const floorShort = (idx, isRoof) => isRoof ? 'ROOF' : (idx === 0 ? 'GROUND' : idx === 1 ? 'FIRST' : idx === 2 ? 'SECOND' : idx === 3 ? 'THIRD' : `LEVEL ${idx + 1}`);
+  const floorCode = (idx, isRoof) => isRoof ? 'R' : (idx === 0 ? 'G' : String(idx).padStart(2, '0'));
+  const roomSubtitles = {
+    living: 'Main lounge · Pool & sea view',
+    kitchen: 'Marble island · Interactive drawers',
+    dining: 'Dining salon · Terrace access',
+    garage: 'Illuminated vehicle gallery',
+    piano: 'Music lounge · Waterfront glass',
+    bedroom: 'Private suite · Warm oak finish',
+    master_bedroom: 'Primary suite · Sunset outlook',
+    closet: 'Illuminated oak millwork',
+    bath: 'Stone vanity · Brass fixtures',
+    office: 'Quiet study · Natural light',
+    lounge: 'Relaxed seating · Garden view',
+    gallery: 'Arrival foyer · Architectural entry',
+    hall: 'Floating oak staircase · Glass rail',
+    rooftop: 'Pergola · Fire bowl · Skyline',
+  };
+
   const floors = floorSpecs.map((spec, idx) => ({
     id: `f${idx}`,
     index: idx,
+    shortLabel: floorShort(idx, false),
+    code: floorCode(idx, false),
     name: spec.label || (idx === 0 ? 'Ground floor' : `Floor ${idx + 1}`),
     elevationY: idx * (floorHeight + 0.25),
     height: floorHeight,
     walls: spec.walls,
-    rooms: spec.rooms,
+    rooms: spec.rooms.map((rm) => ({ ...rm })),
     stairHole: floorSpecs.length > 1 || includeRooftop ? stairHole : null,
   }));
 
@@ -398,12 +430,14 @@ export function buildPlanFromUploads({ name, style, includeRooftop, floorHeight,
     floors.push({
       id: `f${rIdx}`,
       index: rIdx,
+      shortLabel: 'ROOF',
+      code: 'R',
       name: 'Rooftop terrace',
       elevationY: rIdx * (floorHeight + 0.25),
       height: 2.85,
       isRooftop: true,
       walls: [],
-      rooms: [{ id: 'roof_lounge', name: 'Rooftop Pergola Lounge', type: 'rooftop', floorMat: 'deck', bounds: [-hw + 0.45, hw - 0.45, -hd + 0.45, hd - 0.45] }],
+      rooms: [{ id: 'roof_lounge', name: 'Rooftop lounge', type: 'rooftop', floorMat: 'deck', bounds: [-hw + 0.45, hw - 0.45, -hd + 0.45, hd - 0.45] }],
       stairHole,
     });
     stairs.push({
@@ -416,16 +450,69 @@ export function buildPlanFromUploads({ name, style, includeRooftop, floorHeight,
     });
   }
 
-  const viewpoints = [
-    { id: 'entrance', name: 'Front Arrival', group: 'Outside', floorIndex: 0, pos: [0.0, 1.65, hd + 4.4], lookAt: [0.0, 2.0, 0.0] },
+  // Assign camera positions, subtitles, hero picks & sequential numbers 01..NN
+  const allInteriorRefs = [];
+  floors.forEach((fl) => {
+    const eyeY = fl.elevationY + 1.62;
+    fl.rooms.forEach((rm) => {
+      const [x0, x1, z0, z1] = rm.bounds;
+      const cx = (x0 + x1) * 0.5, cz = (z0 + z1) * 0.5;
+      rm.camPos = [
+        Number(clamp(x0 + Math.min(0.95, (x1 - x0) * 0.22), -hw + 0.72, hw - 0.72).toFixed(2)),
+        Number(eyeY.toFixed(2)),
+        Number(clamp(z1 - Math.min(0.95, (z1 - z0) * 0.22), -hd + 0.72, hd - 0.72).toFixed(2)),
+      ];
+      rm.lookAt = [Number(cx.toFixed(2)), Number((eyeY - 0.26).toFixed(2)), Number(cz.toFixed(2))];
+      rm.subtitle = roomSubtitles[rm.type] || `${fl.name} · Custom scan`;
+      rm.hero = false;
+      allInteriorRefs.push({ fl, rm });
+    });
+  });
+
+  const hero1 = allInteriorRefs.find((x) => x.fl.index === 0 && x.rm.type === 'living') || allInteriorRefs[0];
+  const hero2 = allInteriorRefs.find((x) => x !== hero1 && x.rm.type === 'master_bedroom')
+    || allInteriorRefs.find((x) => x !== hero1 && x.fl.index === 1 && !x.fl.isRooftop)
+    || allInteriorRefs.find((x) => x !== hero1);
+  if (hero1) { hero1.rm.num = '01'; hero1.rm.hero = true; }
+  if (hero2) { hero2.rm.num = '02'; hero2.rm.hero = true; }
+  let nextNum = 4;
+  allInteriorRefs.forEach(({ rm }) => {
+    if (!rm.num) rm.num = String(nextNum++).padStart(2, '0');
+  });
+
+  const poolXMax = Math.min(hw - 2.2, 3.2 * (hw / 8.0));
+  const poolXMin = Math.max(-hw - 0.5, -5.6 * (hw / 8.0));
+  const poolCx = 0.5 * (poolXMin + poolXMax);
+  const cabanaX = Math.min(hw - 0.6, poolXMax + 3.6);
+  const exteriorHotspots = [
+    {
+      id: 'pool', num: '03', name: 'Infinity pool', subtitle: 'Private beach · Gulf view',
+      floorIndex: 0, pos: [Number(poolCx.toFixed(2)), 0.3, Number((-hd - 2.9).toFixed(2))],
+      camPos: [Number(Math.min(hw, poolXMax + 2.8).toFixed(2)), 1.5, Number((-hd - 4.4).toFixed(2))],
+      lookAt: [Number((poolCx - 1.2).toFixed(2)), 1.0, Number((-hd - 10.5).toFixed(2))],
+      hero: true,
+    },
+    {
+      id: 'cabana', num: String(nextNum++).padStart(2, '0'), name: 'Pool pergola', subtitle: 'Outdoor dining cabana',
+      floorIndex: 0, pos: [Number(cabanaX.toFixed(2)), 0.5, Number((-hd - 3.0).toFixed(2))],
+      camPos: [Number(cabanaX.toFixed(2)), 1.65, Number((-hd - 5.4).toFixed(2))],
+      lookAt: [Number((cabanaX - 0.4).toFixed(2)), 1.3, Number((-hd - 1.8).toFixed(2))],
+    },
   ];
+
+  const topY = floors[floors.length - 1].elevationY;
+  const viewpoints = [
+    { id: 'arrival', name: 'Arrival view', group: 'Outside', floorIndex: 0, pos: [0.0, 2.7, Number((-hd - 17.8).toFixed(2))], lookAt: [0.0, Number((Math.max(2.6, topY * 0.5 + 1.8)).toFixed(2)), 0.0] },
+    { id: 'pool', name: 'Infinity pool', group: 'Outside', floorIndex: 0, pos: exteriorHotspots[0].camPos, lookAt: exteriorHotspots[0].lookAt },
+    { id: 'aerial', name: 'Roof & aerial', group: 'Outside', floorIndex: floors.length - 1, pos: [Number((-hw - 8.5).toFixed(2)), Number((topY + 9.2).toFixed(2)), Number((-hd - 13.0).toFixed(2))], lookAt: [0.0, Number((topY * 0.45).toFixed(2)), 0.0] },
+  ];
+
   const tourStops = [
-    { id: 'street', floorIndex: 0, room: 'Exterior Arrival', pos: [-hw - 4.0, 2.5, hd + 9.5], lookAt: [0.0, 2.4, 0.0], caption: `Welcome to ${name} — scanned from your floor plan across ${floors.length} level${floors.length > 1 ? 's' : ''}.` },
-    { id: 'arrival', floorIndex: 0, room: 'Front Entrance', pos: [0.0, 1.65, hd + 3.2], lookAt: [0.0, 1.6, 0.0], caption: 'Stepping inside along the travertine entry walkway into the main residence.' },
+    { id: 'arr', floorIndex: 0, room: 'Waterfront Arrival', pos: viewpoints[0].pos, lookAt: viewpoints[0].lookAt, caption: `Welcome to ${name} — scanned from your floor plan across ${floors.length} level${floors.length > 1 ? 's' : ''}.` },
+    { id: 'pool', floorIndex: 0, room: 'Infinity pool', pos: exteriorHotspots[0].camPos, lookAt: [0.0, 1.8, -hd * 0.5], caption: 'Along the illuminated pool terrace, warm soffit downlights and underwater cyan beacons mirror the evening sky.' },
   ];
 
   floors.forEach((fl, fi) => {
-    const eyeY = fl.elevationY + 1.62;
     if (fi > 0) {
       const sx = 0.5 * (stairHole.xMin + stairHole.xMax);
       tourStops.push({
@@ -435,16 +522,13 @@ export function buildPlanFromUploads({ name, style, includeRooftop, floorHeight,
       });
     }
     fl.rooms.forEach((rm, ri) => {
-      const [x0, x1, z0, z1] = rm.bounds;
-      const cx = (x0 + x1) * 0.5, cz = (z0 + z1) * 0.5;
-      const camX = clamp(x0 + 0.72, -hw + 0.75, hw - 0.75);
-      const camZ = clamp(z1 - 0.72, -hd + 0.75, hd - 0.75);
-      viewpoints.push({ id: `${fl.id}_${ri}`, name: rm.name, group: fl.name, floorIndex: fi, pos: [camX, eyeY, camZ], lookAt: [cx, eyeY - 0.28, cz] });
       tourStops.push({
-        id: `tour_${fl.id}_${ri}`, floorIndex: fi, room: rm.name, pos: [camX, eyeY, camZ], lookAt: [cx, eyeY - 0.25, cz],
+        id: `tour_${fl.id}_${ri}`, floorIndex: fi, room: rm.name, pos: rm.camPos, lookAt: rm.lookAt,
         openDrawers: rm.type === 'kitchen',
         caption: rm.type === 'kitchen'
           ? `Inside ${rm.name}: honed marble island and soft-close drawers opening to plates, bowls, mugs, and cutlery.`
+          : rm.type === 'garage'
+          ? `The illuminated ${rm.name} features dark stone flooring, LED linear lighting, and showcase bays.`
           : rm.type === 'rooftop'
           ? 'The rooftop pergola lounge crowns your custom building with outdoor seating, a glowing fire bowl, and panoramic views.'
           : `Exploring ${rm.name} on ${fl.name}, constructed directly from your uploaded plan dimensions.`,
@@ -452,25 +536,23 @@ export function buildPlanFromUploads({ name, style, includeRooftop, floorHeight,
     });
   });
 
-  const topY = floors[floors.length - 1].elevationY;
-  viewpoints.push(
-    { id: 'pool_terrace', name: 'Pool Terrace', group: 'Outside', floorIndex: 0, pos: [hw - 0.6, 1.68, -hd - 4.8], lookAt: [0.0, 2.2, 0.0] },
-    { id: 'aerial', name: 'Roof & Aerial', group: 'Outside', floorIndex: floors.length - 1, pos: [-hw - 9.5, topY + 7.8, -hd - 11.5], lookAt: [0.0, topY * 0.5, 0.0] }
-  );
   tourStops.push({
     id: 'roof_final', floorIndex: floors.length - 1, room: 'Complete Building Overview',
-    pos: [-hw - 10.0, topY + 8.4, -hd - 12.2], lookAt: [0.0, topY * 0.45, 0.0],
-    caption: `Tour complete! You can switch lighting modes, inspect each floor individually, or upload another PDF anytime.`,
+    pos: viewpoints[2].pos, lookAt: viewpoints[2].lookAt,
+    caption: 'Tour complete! Scrub the sun slider, inspect each floor top-down, click any room hotspot for 360° view, or upload another PDF anytime.',
   });
 
   return {
     name: name || 'Custom Residence',
+    tagline: `CUSTOM · ${floors.length} LEVEL${floors.length > 1 ? 'S' : ''}`,
     subtitle: `${floors.length}-Level Custom Build from Uploaded Plan`,
     style: style || 'coastal',
     hasPool: true,
     hasRooftop: includeRooftop,
+    hasSkyline: true,
     footprint: { xMin: -hw, xMax: hw, zMin: -hd, zMax: hd },
     floors,
+    exteriorHotspots,
     stairs,
     viewpoints,
     tourStops,
