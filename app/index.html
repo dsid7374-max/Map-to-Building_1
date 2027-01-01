@@ -225,7 +225,10 @@
 
           <div class="floors-head">
             <span>Scanned Floors (<span id="floor-count">0</span>)</span>
-            <button type="button" id="btn-add-floor" class="add-floor-btn">+ Add Floor</button>
+            <div class="floors-head-btns">
+              <button type="button" id="btn-clear-floors" class="add-floor-btn">Clear</button>
+              <button type="button" id="btn-add-floor" class="add-floor-btn">+ Add Floor</button>
+            </div>
           </div>
           <div id="floor-slots" class="floor-slots"></div>
 
@@ -233,8 +236,8 @@
             <label>Wall Threshold <span id="lbl-thresh">152</span>
               <input id="inp-thresh" type="range" min="70" max="225" value="152" />
             </label>
-            <label>Building Width (m) <span id="lbl-width">14</span>
-              <input id="inp-width" type="range" min="8" max="26" step="0.5" value="14" />
+            <label>Building Width (m) <span id="lbl-width">16</span>
+              <input id="inp-width" type="range" min="10" max="30" step="0.5" value="16" />
             </label>
           </div>
           <div class="field-row check-row">
@@ -250,7 +253,7 @@
 
         <div class="studio-right">
           <div class="preview-label" id="parse-status">Drop a PDF or image to preview detected walls &amp; rooms</div>
-          <canvas id="upload-preview-canvas" width="440" height="320"></canvas>
+          <canvas id="upload-preview-canvas" width="460" height="360"></canvas>
           <div class="detected-rooms-wrap">
             <div class="rooms-label">Detected Rooms on selected floor (adjust type if needed):</div>
             <div id="detected-rooms" class="detected-rooms"></div>

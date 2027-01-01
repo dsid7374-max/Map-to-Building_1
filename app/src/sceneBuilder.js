@@ -233,49 +233,74 @@ export function buildCompleteResidence(rootGroup, tex, plan) {
   };
   emissiveFixtures.push(mats.lampGlow, mats.coveGlow);
 
+  const isUrban = plan.siteMode === 'urban_plot';
+
   plan.floors.forEach((fl) => {
     const fg = new THREE.Group(); fg.name = `floor_${fl.index}`;
     const cg = new THREE.Group(); cg.name = `ceil_${fl.index}`;
     const y0 = fl.elevationY;
     const fp = plan.footprint;
+    const sb = (isUrban && fl.wallMassBounds) ? fl.wallMassBounds : fp;
     const slabH = 0.26;
 
-    // Floor slab (split around stairwell opening)
+    // Floor slab (split around primary stairwell opening; upper floors cantilever to wallMassBounds!)
     const floorBaseMat = fl.isRooftop ? mats.deck : mats.travertine;
     if (fl.stairHole && fl.index > 0) {
       const h = fl.stairHole;
       [
-        [fp.xMin - 0.14, h.xMin, fp.zMin - 0.14, fp.zMax + 0.14],
-        [h.xMax, fp.xMax + 0.14, fp.zMin - 0.14, fp.zMax + 0.14],
-        [h.xMin, h.xMax, fp.zMin - 0.14, h.zMin],
-        [h.xMin, h.xMax, h.zMax, fp.zMax + 0.14],
+        [sb.xMin - 0.12, h.xMin, sb.zMin - 0.12, sb.zMax + 0.12],
+        [h.xMax, sb.xMax + 0.12, sb.zMin - 0.12, sb.zMax + 0.12],
+        [h.xMin, h.xMax, sb.zMin - 0.12, h.zMin],
+        [h.xMin, h.xMax, h.zMax, sb.zMax + 0.12],
       ].forEach(([x0, x1, z0, z1]) => {
         if (x1 - x0 < 0.05 || z1 - z0 < 0.05) return;
         const sl = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, slabH, z1 - z0), floorBaseMat);
         sl.position.set(0.5 * (x0 + x1), y0 - slabH * 0.5, 0.5 * (z0 + z1));
         sl.receiveShadow = true; sl.castShadow = true; fg.add(sl);
       });
-      // Safety glass balustrade
-      const rh = 1.0;
-      const addRail = (rx0, rz0, rx1, rz1) => {
-        const len = Math.hypot(rx1 - rx0, rz1 - rz0); if (len < 0.2) return;
-        const g = new THREE.Group();
-        g.position.set(0.5 * (rx0 + rx1), y0 + rh * 0.5, 0.5 * (rz0 + rz1));
-        g.rotation.y = Math.atan2(rz1 - rz0, rx1 - rx0);
-        g.add(new THREE.Mesh(new THREE.BoxGeometry(len, rh, 0.03), mats.railGlass));
-        rbox(g, len + 0.04, 0.04, 0.05, 0, rh * 0.5, 0, mats.brass, 0.015, 2, false);
-        fg.add(g);
-      };
-      addRail(h.xMin, h.zMin, h.xMin, h.zMax);
-      addRail(h.xMin, h.zMin, h.xMax, h.zMin);
+      // Safety glass balustrade around every staircase opening
+      (fl.stairHoles || [fl.stairHole]).forEach((sh) => {
+        const rh = 1.0;
+        const addRail = (rx0, rz0, rx1, rz1) => {
+          const len = Math.hypot(rx1 - rx0, rz1 - rz0); if (len < 0.2) return;
+          const g = new THREE.Group();
+          g.position.set(0.5 * (rx0 + rx1), y0 + rh * 0.5, 0.5 * (rz0 + rz1));
+          g.rotation.y = Math.atan2(rz1 - rz0, rx1 - rx0);
+          g.add(new THREE.Mesh(new THREE.BoxGeometry(len, rh, 0.03), mats.railGlass));
+          rbox(g, len + 0.04, 0.04, 0.05, 0, rh * 0.5, 0, mats.brass, 0.015, 2, false);
+          fg.add(g);
+        };
+        addRail(sh.xMin, sh.zMin, sh.xMin, sh.zMax);
+        addRail(sh.xMin, sh.zMin, sh.xMax, sh.zMin);
+      });
     } else {
-      const sl = new THREE.Mesh(new THREE.BoxGeometry(fp.xMax - fp.xMin + 0.28, 0.36, fp.zMax - fp.zMin + 0.28), floorBaseMat);
-      sl.position.set(0.5 * (fp.xMin + fp.xMax), y0 - 0.18, 0.5 * (fp.zMin + fp.zMax));
+      const sl = new THREE.Mesh(new THREE.BoxGeometry(sb.xMax - sb.xMin + 0.28, 0.36, sb.zMax - sb.zMin + 0.28), floorBaseMat);
+      sl.position.set(0.5 * (sb.xMin + sb.xMax), y0 - 0.18, 0.5 * (sb.zMin + sb.zMax));
       sl.receiveShadow = true; fg.add(sl);
+    }
+
+    // Real Structural RCC Columns extracted directly from CAD `column hatch` layer!
+    if (fl.columns?.length) {
+      const colMat = new THREE.MeshStandardMaterial({ color: '#d8ccc0', roughness: 0.85 });
+      fl.columns.forEach((col) => {
+        rbox(fg, col.w, fl.height, col.d, col.x, y0 + fl.height * 0.5, col.z, colMat, 0.02, 1);
+      });
+    }
+
+    // Real Driveway Apron + Exact Parked Vehicles extracted from CAD PDF layer `0`!
+    if (isUrban && fl.index === 0 && fl.drivewayBand) {
+      const db = fl.drivewayBand;
+      const apron = new THREE.Mesh(new THREE.BoxGeometry(db.xMax - db.xMin + 0.3, 0.24, db.zMax - db.zMin + 0.3), mats.darkstone);
+      apron.position.set(0.5 * (db.xMin + db.xMax), y0 - 0.14, 0.5 * (db.zMin + db.zMax));
+      apron.receiveShadow = true; fg.add(apron);
+      (fl.drivewayCars || []).forEach((car) => {
+        addLuxuryCar(fg, car.x, y0 - 0.02, car.z, car.color || '#b82522', false, mats);
+      });
     }
 
     // Room floor material inlays & glowing ceiling coves/downlights
     fl.rooms.forEach((rm) => {
+      if (rm.isOutdoor) return;
       const [x0, x1, z0, z1] = rm.bounds;
       if (rm.floorMat === 'oak' && !fl.isRooftop) {
         const ov = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0 - 0.04, 0.018, z1 - z0 - 0.04), mats.oak);
@@ -284,11 +309,10 @@ export function buildCompleteResidence(rootGroup, tex, plan) {
         const ov = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0 - 0.04, 0.018, z1 - z0 - 0.04), mats.darkstone);
         ov.position.set(0.5 * (x0 + x1), y0 + 0.009, 0.5 * (z0 + z1)); ov.receiveShadow = true; fg.add(ov);
       }
-      if (!fl.isRooftop) {
+      if (!fl.isRooftop && (x1 - x0) > 1.8 && (z1 - z0) > 1.8) {
         const cx = 0.5 * (x0 + x1), cz = 0.5 * (z0 + z1);
         const rw = x1 - x0, rd = z1 - z0;
-        // Ceiling warm linear cove light strip (hidden in dollhouse top-down view)
-        const cStrip = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.6, rw - 1.1), 0.035, 0.07), mats.coveGlow);
+        const cStrip = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.5, rw - 1.2), 0.035, 0.065), mats.coveGlow);
         cStrip.position.set(cx, y0 + fl.height - 0.05, z0 + 0.45);
         cg.add(cStrip);
         for (const [dx, dz] of [[-rw * 0.25, -rd * 0.22], [rw * 0.25, rd * 0.22]]) {
@@ -302,29 +326,39 @@ export function buildCompleteResidence(rootGroup, tex, plan) {
 
     // Ceiling & Cantilevered Slab (inside cg so top-down dollhouse reveals EVERY room cleanly!)
     if (!fl.isRooftop) {
+      const overhang = isUrban ? 0.35 : 1.35;
       const cap = new THREE.Mesh(
-        new THREE.BoxGeometry(fp.xMax - fp.xMin + 1.35, 0.28, fp.zMax - fp.zMin + 1.35),
+        new THREE.BoxGeometry(sb.xMax - sb.xMin + overhang, 0.28, sb.zMax - sb.zMin + overhang),
         mats.ceiling
       );
-      cap.position.set(0.5 * (fp.xMin + fp.xMax), y0 + fl.height + 0.14, 0.5 * (fp.zMin + fp.zMax));
+      cap.position.set(0.5 * (sb.xMin + sb.xMax), y0 + fl.height + 0.14, 0.5 * (sb.zMin + sb.zMax));
       cap.castShadow = true; cap.receiveShadow = true; cg.add(cap);
-      // Warm architectural soffit downlights glowing downward around the North waterfront facade!
-      for (let x = fp.xMin + 1.0; x <= fp.xMax - 1.0; x += 2.6) {
-        const sd = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.03, 14), mats.coveGlow);
-        sd.position.set(x, y0 + fl.height - 0.01, fp.zMin - 0.38); cg.add(sd);
+      if (!isUrban) {
+        for (let x = fp.xMin + 1.0; x <= fp.xMax - 1.0; x += 2.6) {
+          const sd = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.03, 14), mats.coveGlow);
+          sd.position.set(x, y0 + fl.height - 0.01, fp.zMin - 0.38); cg.add(sd);
+        }
+        rbox(cg, fp.xMax - fp.xMin + 1.38, 0.12, 0.08, 0.5 * (fp.xMin + fp.xMax), y0 + fl.height + 0.06, fp.zMin - 0.69, mats.walnut, 0.01, 1, false);
+      } else {
+        rbox(cg, sb.xMax - sb.xMin + 0.42, 0.12, 0.08, 0.5 * (sb.xMin + sb.xMax), y0 + fl.height + 0.08, sb.zMax + 0.18, mats.walnut, 0.01, 1, false);
       }
-      // Teak fascia warm wood trim wrapping overhang lip
-      rbox(cg, fp.xMax - fp.xMin + 1.38, 0.12, 0.08, 0.5 * (fp.xMin + fp.xMax), y0 + fl.height + 0.06, fp.zMin - 0.69, mats.walnut, 0.01, 1, false);
     }
 
     // Exterior balcony glass rail on upper floors
-    if (!fl.isRooftop && fl.index > 0) {
+    if (!isUrban && !fl.isRooftop && fl.index > 0) {
       const bz = fp.zMin - 0.52;
       const bSlab = new THREE.Mesh(new THREE.BoxGeometry(fp.xMax - fp.xMin + 0.6, 0.16, 1.15), mats.deck);
       bSlab.position.set(0.5 * (fp.xMin + fp.xMax), y0 - 0.08, bz + 0.34); bSlab.castShadow = true; fg.add(bSlab);
       const rail = new THREE.Mesh(new THREE.BoxGeometry(fp.xMax - fp.xMin + 0.4, 1.02, 0.03), mats.railGlass);
       rail.position.set(0.5 * (fp.xMin + fp.xMax), y0 + 0.51, bz - 0.2); fg.add(rail);
       rbox(fg, fp.xMax - fp.xMin + 0.45, 0.04, 0.06, 0.5 * (fp.xMin + fp.xMax), y0 + 1.02, bz - 0.2, mats.frame, 0.015, 2, false);
+    } else if (isUrban && !fl.isRooftop && fl.index > 0) {
+      const rLen = sb.xMax - sb.xMin;
+      const rCx = 0.5 * (sb.xMin + sb.xMax);
+      const rZ = sb.zMax + 0.08;
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(rLen, 1.0, 0.03), mats.railGlass);
+      rail.position.set(rCx, y0 + 0.5, rZ); fg.add(rail);
+      rbox(fg, rLen + 0.06, 0.05, 0.07, rCx, y0 + 1.0, rZ, mats.frame, 0.015, 2, false);
     }
 
     // Walls + cutouts + baseboards + mullions + drapes
@@ -481,16 +515,32 @@ export function buildCompleteResidence(rootGroup, tex, plan) {
     rootGroup.add(sg); stairGroups.push(sg);
   });
 
-  // Waterfront Exterior: Infinity Pool + Cabana Pergola + Palm Bollard Corridors + Sunset Skyline!
-  buildWaterfrontExterior(rootGroup, tex, plan, mats, waterUniforms, nightWindowMats, streetLampMats);
+  // Exterior site environment: beachfront resort ONLY for coastal presets, urban residential plot for uploaded PDFs!
+  if (isUrban) {
+    buildUrbanPlotExterior(rootGroup, tex, plan, mats, nightWindowMats, streetLampMats);
+  } else {
+    buildWaterfrontExterior(rootGroup, tex, plan, mats, waterUniforms, nightWindowMats, streetLampMats);
+  }
 
   return { interactables, emissiveFixtures, waterUniforms, nightWindowMats, streetLampMats, floorGroups, ceilingGroups, stairGroups, solidColliders };
 }
 
 function furnishRoom(parent, ceilGroup, rm, y0, ceilingH, mats, tex, interactables, emissiveFixtures, solidColliders, floorIndex) {
+  if (rm.isOutdoor) return;
   const [x0, x1, z0, z1] = rm.bounds;
   const w = x1 - x0, d = z1 - z0, cx = 0.5 * (x0 + x1), cz = 0.5 * (z0 + z1);
-  if (w < 1.3 || d < 1.3) return;
+  if (w < 0.9 || d < 0.9) return;
+
+  if (rm.type === 'lift') {
+    // Sleek brushed steel & frosted glass elevator shaft cabin
+    const steelMat = new THREE.MeshStandardMaterial({ color: '#9ca3ab', metalness: 0.85, roughness: 0.28 });
+    rbox(parent, w - 0.14, 0.08, d - 0.14, cx, y0 + 0.04, cz, mats.darkstone, 0.01, 1);
+    rbox(parent, (w - 0.28) * 0.48, Math.min(2.25, ceilingH - 0.35), 0.06, cx - (w - 0.28) * 0.25, y0 + Math.min(2.25, ceilingH - 0.35) * 0.5, z1 - 0.14, steelMat, 0.01, 1);
+    rbox(parent, (w - 0.28) * 0.48, Math.min(2.25, ceilingH - 0.35), 0.06, cx + (w - 0.28) * 0.25, y0 + Math.min(2.25, ceilingH - 0.35) * 0.5, z1 - 0.14, steelMat, 0.01, 1);
+    const ind = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.06, 0.03), mats.coveGlow);
+    ind.position.set(cx, y0 + 2.38, z1 - 0.12); parent.add(ind);
+    return;
+  }
 
   if (rm.type === 'living' || rm.type === 'lounge') {
     const rug = new THREE.Mesh(new THREE.BoxGeometry(Math.min(4.4, w * 0.72), 0.022, Math.min(3.4, d * 0.56)), mats.jute);
@@ -798,6 +848,67 @@ function buildWaterfrontExterior(root, tex, plan, mats, waterUniforms, nightWind
     [-w * 0.28, 0, w * 0.28].forEach((wx) => {
       const wn = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.65, 0.14), nwMat);
       wn.position.set(wx, h * 0.16, -d * 0.5 - 0.04); ng.add(wn);
+    });
+    root.add(ng);
+  });
+}
+
+function buildUrbanPlotExterior(root, tex, plan, mats, nightWindowMats, streetLampMats) {
+  const fp = plan.footprint;
+  const hw = Math.max(Math.abs(fp.xMin), Math.abs(fp.xMax));
+  const hd = Math.max(Math.abs(fp.zMin), Math.abs(fp.zMax));
+
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(420, 420), new THREE.MeshStandardMaterial({ color: '#6b755b', roughness: 0.96 }));
+  ground.rotation.x = -Math.PI * 0.5; ground.position.y = -0.38; ground.receiveShadow = true; root.add(ground);
+
+  const plotPad = new THREE.Mesh(new THREE.BoxGeometry(hw * 2 + 4.4, 0.14, hd * 2 + 4.0), mats.deck);
+  plotPad.position.set(0, -0.31, 0); plotPad.receiveShadow = true; root.add(plotPad);
+
+  const road = new THREE.Mesh(new THREE.PlaneGeometry(260, 8.8), new THREE.MeshStandardMaterial({ color: '#262930', roughness: 0.92 }));
+  road.rotation.x = -Math.PI * 0.5; road.position.set(0, -0.34, hd + 6.4); road.receiveShadow = true; root.add(road);
+  const sidewalk = new THREE.Mesh(new THREE.BoxGeometry(260, 0.14, 1.8), new THREE.MeshStandardMaterial({ color: '#b4aca0', roughness: 0.9 }));
+  sidewalk.position.set(0, -0.29, hd + 2.1); sidewalk.receiveShadow = true; root.add(sidewalk);
+
+  const dashMat = new THREE.MeshBasicMaterial({ color: '#cfc7b8' });
+  for (let x = -54; x <= 54; x += 6) {
+    const dash = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.14), dashMat);
+    dash.rotation.x = -Math.PI * 0.5; dash.position.set(x, -0.33, hd + 6.4); root.add(dash);
+  }
+
+  const cwMat = new THREE.MeshStandardMaterial({ color: '#cfc5b6', roughness: 0.9 });
+  rbox(root, 0.24, 1.6, hd * 2 + 3.4, -hw - 1.9, 0.44, 0, cwMat, 0.02, 1);
+  rbox(root, 0.24, 1.6, hd * 2 + 3.4, hw + 1.9, 0.44, 0, cwMat, 0.02, 1);
+  rbox(root, hw * 2 + 4.0, 1.6, 0.24, 0, 0.44, -hd - 1.7, cwMat, 0.02, 1);
+
+  const lampMat = new THREE.MeshStandardMaterial({ color: '#fff3d8', emissive: '#ffcb85', emissiveIntensity: 1.8 });
+  streetLampMats.push(lampMat);
+  [-hw - 1.8, hw + 1.8].forEach((gx) => {
+    rbox(root, 0.48, 2.0, 0.48, gx, 0.64, hd + 1.4, mats.plaster, 0.02, 1);
+    const gl = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.16, 0.36), lampMat);
+    gl.position.set(gx, 1.72, hd + 1.4); root.add(gl);
+  });
+
+  const hedgeMat = new THREE.MeshStandardMaterial({ color: '#2f4526', roughness: 0.92 });
+  const canopyMat = new THREE.MeshStandardMaterial({ color: '#3b5831', roughness: 0.85 });
+  [-hw - 3.4, hw + 3.4].forEach((tx, idx) => {
+    rbox(root, 0.95, 0.72, hd * 1.4, tx + (idx === 0 ? 1.5 : -1.5), 0.0, 0, hedgeMat, 0.18, 2);
+    [-hd * 0.55, hd * 0.65].forEach((tz) => {
+      const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 3.2, 8), mats.trunk);
+      tr.position.set(tx, 1.25, tz); tr.castShadow = true; root.add(tr);
+      const cn = new THREE.Mesh(new THREE.IcosahedronGeometry(1.55, 1), canopyMat);
+      cn.position.set(tx, 3.4, tz); cn.scale.set(1.1, 0.85, 1.1); cn.castShadow = true; root.add(cn);
+    });
+  });
+
+  const nwMat = new THREE.MeshStandardMaterial({ color: '#2b323a', emissive: '#ffcb80', emissiveIntensity: 0.55, roughness: 0.2 });
+  nightWindowMats.push(nwMat);
+  [[-hw - 12, 0, 11, 7.2, hd * 1.25], [hw + 12, 0, 11, 6.8, hd * 1.15], [0, -hd - 14, hw * 1.55, 7.0, 9.5]].forEach(([x, z, w, h, d]) => {
+    const ng = new THREE.Group(); ng.position.set(x, -0.35 + h * 0.5, z);
+    rbox(ng, w, h, d, 0, 0, 0, new THREE.MeshStandardMaterial({ color: '#bdb3a6', roughness: 0.92 }), 0.06, 1);
+    rbox(ng, w + 0.6, 0.3, d + 0.6, 0, h * 0.5 + 0.12, 0, mats.frame, 0.03, 1);
+    [-w * 0.26, w * 0.26].forEach((wx) => {
+      const wn = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.4, 0.12), nwMat);
+      wn.position.set(wx, h * 0.16, d * 0.5 + 0.04); ng.add(wn);
     });
     root.add(ng);
   });

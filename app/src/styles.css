@@ -927,6 +927,7 @@ html, body {
   font-weight: 700;
   color: var(--ivory);
 }
+.floors-head-btns { display: flex; gap: 6px; }
 .add-floor-btn {
   appearance: none;
   padding: 5px 10px;

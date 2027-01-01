@@ -5,7 +5,7 @@ import { createHighDetailTextures } from './textures.js';
 import { createSkyDome } from './shaders.js';
 import { buildPresetPlan } from './plans.js';
 import { isPdfFile, scanPdfDocument, loadImageToCanvas } from './pdfScanner.js';
-import { analyzeFloorSource, buildPlanFromUploads, ROOM_TYPE_OPTIONS } from './floorplanParser.js';
+import { analyzeFloorSource, buildPlanFromUploads, computeSharedPlotBox, ROOM_TYPE_OPTIONS } from './floorplanParser.js';
 import { buildCompleteResidence } from './sceneBuilder.js';
 import { ResidenceAudio } from './audio.js';
 
@@ -374,13 +374,13 @@ function init() {
     const aspect = window.innerWidth / window.innerHeight;
     const fovRad = (aspect < 1 ? 58 : 48) * Math.PI / 180;
     const halfSpanW = hw + 3.2;
-    const halfSpanD = hd + 4.4;
+    const halfSpanD = hd + (plan.siteMode === 'urban_plot' ? 7.2 : 4.4);
     const distByH = halfSpanD / Math.tan(fovRad * 0.5);
     const distByW = halfSpanW / (Math.tan(fovRad * 0.5) * Math.max(0.4, aspect));
     const dist = Math.max(distByH, distByW);
     return {
-      pos: [0.0, fl.elevationY + dist + 1.2, 3.8 + flIdx * 0.3],
-      lookAt: [0.0, fl.elevationY + 0.3, -0.4],
+      pos: [0.0, fl.elevationY + dist + 1.2, (plan.siteMode === 'urban_plot' ? 2.4 : 3.8) + flIdx * 0.3],
+      lookAt: [0.0, fl.elevationY + 0.3, plan.siteMode === 'urban_plot' ? 0.6 : -0.4],
       fov: aspect < 1 ? 58 : 48,
     };
   }
@@ -438,6 +438,7 @@ function init() {
         show = it.hero;
         if (show) {
           if (it.isExterior) v.set(it.arrivalPos[0], 0.05, it.arrivalPos[2]);
+          else if (plan.siteMode === 'urban_plot') v.set(it.hotspotPos[0] * 0.72, it.hotspotPos[1] + 0.65, plan.footprint.zMax + 0.35);
           else v.set(it.hotspotPos[0] * 0.72, it.hotspotPos[1] + 0.85, plan.footprint.zMin - 0.5);
         }
       } else {
@@ -779,19 +780,25 @@ function init() {
   const scannedFloors = [];
   let selectedSlotIdx = 0;
 
-  async function reparseSlot(idx) {
-    const slot = scannedFloors[idx];
-    if (!slot?.canvas) return;
-    slot.spec = await analyzeFloorSource(slot.canvas, {
-      threshold: Number(inpThresh.value),
-      widthM: Number(inpWidth.value),
-      floorIndex: idx,
-      textItems: slot.textItems || [],
-    });
-    slot.spec.label = slot.label;
-    if (idx === selectedSlotIdx) {
-      drawUploadPreview(slot);
-      renderDetectedRooms(slot);
+  async function reparseAllSlots() {
+    const sharedPlotBox = computeSharedPlotBox(scannedFloors);
+    for (let i = 0; i < scannedFloors.length; i++) {
+      const slot = scannedFloors[i];
+      if (!slot?.canvas) continue;
+      slot.spec = await analyzeFloorSource(slot.canvas, {
+        threshold: Number(inpThresh.value),
+        widthM: Number(inpWidth.value),
+        floorIndex: i,
+        textItems: slot.textItems || [],
+        cadData: slot.cadData || null,
+        sharedPlotBox,
+      });
+      slot.spec.label = slot.label;
+    }
+    const sel = scannedFloors[selectedSlotIdx];
+    if (sel?.canvas) {
+      drawUploadPreview(sel);
+      renderDetectedRooms(sel);
     }
   }
 
@@ -800,29 +807,69 @@ function init() {
     const W = previewCanvas.width, H = previewCanvas.height;
     ctx.fillStyle = '#faf7f2'; ctx.fillRect(0, 0, W, H);
     if (!slot?.canvas) return;
+    const srcCanvas = slot.spec?.previewCanvas || slot.canvas;
     const [cx0, cy0, cw, ch] = slot.spec?.cropNorm || [0, 0, 1, 1];
-    ctx.drawImage(slot.canvas, cx0 * slot.canvas.width, cy0 * slot.canvas.height, cw * slot.canvas.width, ch * slot.canvas.height, 14, 14, W - 28, H - 28);
+    // Preserve exact aspect ratio of the architectural plan inside the preview box
+    const pad = 16;
+    const aspect = (cw * srcCanvas.width) / Math.max(1, ch * srcCanvas.height);
+    let dw = W - pad * 2, dh = dw / aspect;
+    if (dh > H - pad * 2) { dh = H - pad * 2; dw = dh * aspect; }
+    const ox = (W - dw) * 0.5, oy = (H - dh) * 0.5;
+    ctx.drawImage(srcCanvas, cx0 * srcCanvas.width, cy0 * srcCanvas.height, cw * srcCanvas.width, ch * srcCanvas.height, ox, oy, dw, dh);
     if (!slot.spec) return;
     const hw = slot.spec.widthM * 0.5, hd = slot.spec.depthM * 0.5;
-    const sx = (x) => 14 + ((x + hw) / slot.spec.widthM) * (W - 28);
-    const sz = (z) => 14 + ((z + hd) / slot.spec.depthM) * (H - 28);
+    const sx = (x) => ox + ((x + hw) / slot.spec.widthM) * dw;
+    const sz = (z) => oy + ((z + hd) / slot.spec.depthM) * dh;
+
+    // Detected rooms shaded subtly
     slot.spec.rooms.forEach((r) => {
       const rx0 = sx(r.bounds[0]), rz0 = sz(r.bounds[2]);
       const rw = sx(r.bounds[1]) - rx0, rh = sz(r.bounds[3]) - rz0;
-      ctx.fillStyle = 'rgba(212,148,104,0.22)'; ctx.fillRect(rx0, rz0, rw, rh);
-      ctx.strokeStyle = 'rgba(184,108,70,0.85)'; ctx.lineWidth = 1.5; ctx.strokeRect(rx0, rz0, rw, rh);
-      ctx.font = 'bold 11px system-ui'; ctx.textAlign = 'center';
-      const tw = ctx.measureText(r.name).width + 12;
-      const lx = rx0 + rw * 0.5, ly = rz0 + rh * 0.5;
-      ctx.fillStyle = 'rgba(255,252,247,0.92)'; ctx.fillRect(lx - tw * 0.5, ly - 9, tw, 18);
-      ctx.fillStyle = '#1b1713'; ctx.fillText(r.name, lx, ly + 4);
+      ctx.fillStyle = r.isOutdoor
+        ? 'rgba(72,110,138,0.16)'
+        : r.type === 'lift'
+        ? 'rgba(90,98,108,0.22)'
+        : r.type === 'hall'
+        ? 'rgba(65,160,175,0.15)'
+        : 'rgba(212,148,104,0.16)';
+      ctx.fillRect(rx0, rz0, rw, rh);
+      ctx.strokeStyle = 'rgba(165,98,58,0.55)'; ctx.lineWidth = 1; ctx.strokeRect(rx0, rz0, rw, rh);
     });
-    ctx.strokeStyle = '#161310'; ctx.lineWidth = 3.2; ctx.lineCap = 'square';
+    // Structural walls drawn sharp
+    ctx.strokeStyle = '#14110e'; ctx.lineWidth = 2.4; ctx.lineCap = 'square';
     slot.spec.walls.forEach((w) => {
       ctx.beginPath(); ctx.moveTo(sx(w.start[0]), sz(w.start[1])); ctx.lineTo(sx(w.end[0]), sz(w.end[1])); ctx.stroke();
     });
+    // Exact RCC columns highlighted in terracotta
+    if (slot.spec.columns?.length) {
+      ctx.fillStyle = '#c84b2a';
+      slot.spec.columns.forEach((col) => {
+        ctx.fillRect(sx(col.x - col.w * 0.5), sz(col.z - col.d * 0.5), Math.max(3, col.w * (dw / slot.spec.widthM)), Math.max(3, col.d * (dh / slot.spec.depthM)));
+      });
+    }
+    // Crisp room labels only inside rooms wide enough to read cleanly
+    ctx.font = 'bold 9px system-ui'; ctx.textAlign = 'center';
+    slot.spec.rooms.forEach((r) => {
+      const rw = sx(r.bounds[1]) - sx(r.bounds[0]);
+      const rh = sz(r.bounds[3]) - sz(r.bounds[2]);
+      if (rw < 34 || rh < 18) return;
+      const lx = sx(0.5 * (r.bounds[0] + r.bounds[1]));
+      const ly = sz(0.5 * (r.bounds[2] + r.bounds[3]));
+      const short = r.name.length > 13 ? r.name.slice(0, 12) + '…' : r.name;
+      const tw = ctx.measureText(short).width + 6;
+      ctx.fillStyle = 'rgba(255,252,247,0.88)'; ctx.fillRect(lx - tw * 0.5, ly - 6, tw, 12);
+      ctx.fillStyle = '#1b1713'; ctx.fillText(short, lx, ly + 3);
+    });
+
     const st = slot.spec.rawPreviewStats;
-    parseStatus.textContent = `${slot.label}: ${st.wallCount} walls, ${st.roomCount} rooms (${slot.spec.widthM}×${slot.spec.depthM} m)${st.textLabelsMatched ? ` · ${st.textLabelsMatched} PDF labels read` : ''}`;
+    const extras = [];
+    if (st.isCad) extras.push('CAD Vectors');
+    if (st.columnCount) extras.push(`${st.columnCount} columns`);
+    if (st.stairCount) extras.push(`${st.stairCount} stair${st.stairCount > 1 ? 's' : ''}`);
+    if (st.carCount) extras.push(`${st.carCount} cars`);
+    if (st.windowCount) extras.push(`${st.windowCount} windows`);
+    if (st.textLabelsMatched) extras.push(`${st.textLabelsMatched} PDF labels`);
+    parseStatus.textContent = `${slot.label}: ${st.wallCount} walls · ${st.roomCount} rooms (${slot.spec.widthM}×${slot.spec.depthM} m)${extras.length ? ' · ' + extras.join(' · ') : ''}`;
   }
 
   function renderDetectedRooms(slot) {
@@ -839,7 +886,7 @@ function init() {
       });
       sel.addEventListener('change', () => {
         rm.type = sel.value;
-        rm.floorMat = rm.type === 'garage'
+        rm.floorMat = (rm.type === 'garage' || rm.type === 'lift')
           ? 'darkstone'
           : (rm.type === 'bedroom' || rm.type === 'master_bedroom' || rm.type === 'dining' || rm.type === 'office' || rm.type === 'lounge' || rm.type === 'closet')
           ? 'oak'
@@ -857,7 +904,7 @@ function init() {
     floorCountEl.textContent = String(scannedFloors.length);
     floorSlotsEl.innerHTML = '';
     if (!scannedFloors.length) {
-      floorSlotsEl.innerHTML = '<div class="floor-slot"><span class="floor-slot-file">No files yet — drop a PDF/image above or click + Add Floor</span></div>';
+      floorSlotsEl.innerHTML = '<div class="floor-slot"><span class="floor-slot-file">No files yet — drop Ground &amp; First floor PDFs (one or multiple)</span></div>';
       return;
     }
     scannedFloors.forEach((slot, idx) => {
@@ -865,7 +912,7 @@ function init() {
       row.className = `floor-slot${slot.canvas ? ' has-file' : ''}${idx === selectedSlotIdx ? ' selected' : ''}`;
       row.innerHTML = `
         <div class="floor-slot-left">
-          <span class="floor-slot-name">${slot.label}</span>
+          <span class="floor-slot-name">${slot.label}${slot.cadData?.hasCadLayers ? ' · CAD' : ''}</span>
           <span class="floor-slot-file">${slot.fileName || 'Empty slot — upload PDF or image'}</span>
         </div>
         <div class="floor-slot-actions">
@@ -884,14 +931,12 @@ function init() {
         const f = e.target.files?.[0];
         if (f) await ingestFileIntoSlot(f, idx);
       });
-      row.querySelector('.slot-del-btn').addEventListener('click', () => {
+      row.querySelector('.slot-del-btn').addEventListener('click', async () => {
         scannedFloors.splice(idx, 1);
         selectedSlotIdx = Math.max(0, Math.min(selectedSlotIdx, scannedFloors.length - 1));
+        if (scannedFloors.length) await reparseAllSlots();
         renderFloorSlots();
-        if (scannedFloors[selectedSlotIdx]) {
-          drawUploadPreview(scannedFloors[selectedSlotIdx]);
-          renderDetectedRooms(scannedFloors[selectedSlotIdx]);
-        } else {
+        if (!scannedFloors.length) {
           const ctx = previewCanvas.getContext('2d');
           ctx.fillStyle = '#faf7f2'; ctx.fillRect(0, 0, previewCanvas.width, previewCanvas.height);
           detectedRoomsEl.innerHTML = '';
@@ -907,15 +952,15 @@ function init() {
       parseStatus.textContent = `Scanning ${file.name}…`;
       if (isPdfFile(file)) {
         const buf = await file.arrayBuffer();
-        const pages = await scanPdfDocument(buf, { singlePageOnly: true, onProgress: (_, __, msg) => { parseStatus.textContent = msg; } });
+        const pages = await scanPdfDocument(buf, { singlePageOnly: true, fileName: file.name, onProgress: (_, __, msg) => { parseStatus.textContent = msg; } });
         const pg = pages[0];
-        scannedFloors[idx] = { label: scannedFloors[idx]?.label || pg.suggestedLabel, fileName: `${file.name} (p.1)`, canvas: pg.canvas, textItems: pg.textItems, spec: null };
+        scannedFloors[idx] = { label: pg.suggestedLabel || scannedFloors[idx]?.label, sortRank: pg.sortRank ?? idx, fileName: `${file.name} (p.1)`, canvas: pg.canvas, textItems: pg.textItems, cadData: pg.cadData, spec: null };
       } else {
         const imgData = await loadImageToCanvas(file);
-        scannedFloors[idx] = { label: scannedFloors[idx]?.label || `Floor ${idx + 1}`, fileName: file.name, canvas: imgData.canvas, textItems: [], spec: null };
+        scannedFloors[idx] = { label: imgData.suggestedLabel || `Floor ${idx + 1}`, sortRank: imgData.sortRank ?? idx, fileName: file.name, canvas: imgData.canvas, textItems: [], cadData: imgData.cadData, spec: null };
       }
       selectedSlotIdx = idx;
-      await reparseSlot(idx);
+      await reparseAllSlots();
       renderFloorSlots();
     } catch (err) {
       parseStatus.textContent = `Error reading file: ${err.message}`;
@@ -926,28 +971,50 @@ function init() {
     const files = [...fileList];
     if (!files.length) return;
     try {
-      scannedFloors.length = 0;
+      for (let i = scannedFloors.length - 1; i >= 0; i--) {
+        if (!scannedFloors[i].canvas) scannedFloors.splice(i, 1);
+      }
       for (const file of files) {
+        if (scannedFloors.length >= 6) break;
         if (isPdfFile(file)) {
-          parseStatus.textContent = `Opening PDF ${file.name}…`;
+          parseStatus.textContent = `Scanning CAD vectors in ${file.name}…`;
           const buf = await file.arrayBuffer();
-          const pages = await scanPdfDocument(buf, { maxPages: 5, onProgress: (_, __, msg) => { parseStatus.textContent = msg; } });
+          const pages = await scanPdfDocument(buf, { maxPages: 5, fileName: file.name, onProgress: (_, __, msg) => { parseStatus.textContent = msg; } });
           pages.forEach((pg) => {
-            scannedFloors.push({ label: pg.suggestedLabel, fileName: `${file.name} · Page ${pg.pageNumber}/${pg.totalPages}`, canvas: pg.canvas, textItems: pg.textItems, spec: null });
+            scannedFloors.push({
+              label: pg.suggestedLabel,
+              sortRank: pg.sortRank ?? scannedFloors.length,
+              fileName: `${file.name} · Page ${pg.pageNumber}/${pg.totalPages}`,
+              canvas: pg.canvas,
+              textItems: pg.textItems,
+              cadData: pg.cadData,
+              spec: null,
+            });
           });
         } else {
           parseStatus.textContent = `Scanning image ${file.name}…`;
           const imgData = await loadImageToCanvas(file);
-          const idx = scannedFloors.length;
-          scannedFloors.push({ label: idx === 0 ? 'Ground floor' : `Floor ${idx + 1}`, fileName: file.name, canvas: imgData.canvas, textItems: [], spec: null });
+          scannedFloors.push({
+            label: imgData.suggestedLabel || (scannedFloors.length === 0 ? 'Ground floor' : `Floor ${scannedFloors.length + 1}`),
+            sortRank: imgData.sortRank ?? scannedFloors.length,
+            fileName: file.name,
+            canvas: imgData.canvas,
+            textItems: [],
+            cadData: imgData.cadData,
+            spec: null,
+          });
         }
       }
-      inpName.value = files[0].name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 32) || 'My PDF Residence';
-      selectedSlotIdx = 0;
-      for (let i = 0; i < scannedFloors.length; i++) await reparseSlot(i);
+      scannedFloors.sort((a, b) => (a.sortRank ?? 0) - (b.sortRank ?? 0));
+      if (scannedFloors.length === 1) {
+        inpName.value = files[0].name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 32) || 'My PDF Residence';
+      } else if (/my pdf|residence|ground[\s_]*floor|first[\s_]*floor/i.test(inpName.value)) {
+        inpName.value = 'Custom Residence';
+      }
+      selectedSlotIdx = Math.min(selectedSlotIdx, scannedFloors.length - 1);
+      await reparseAllSlots();
       renderFloorSlots();
-      drawUploadPreview(scannedFloors[0]);
-      renderDetectedRooms(scannedFloors[0]);
+      multiInput.value = '';
     } catch (err) {
       parseStatus.textContent = `Scan error: ${err.message}`;
     }
@@ -958,16 +1025,25 @@ function init() {
   ['dragleave', 'drop'].forEach((ev) => mainDropzone.addEventListener(ev, (e) => { e.preventDefault(); mainDropzone.classList.remove('dragover'); }));
   mainDropzone.addEventListener('drop', (e) => { if (e.dataTransfer?.files?.length) ingestMultiFiles(e.dataTransfer.files); });
 
+  document.getElementById('btn-clear-floors').addEventListener('click', () => {
+    scannedFloors.length = 0;
+    selectedSlotIdx = 0;
+    renderFloorSlots();
+    const ctx = previewCanvas.getContext('2d');
+    ctx.fillStyle = '#faf7f2'; ctx.fillRect(0, 0, previewCanvas.width, previewCanvas.height);
+    detectedRoomsEl.innerHTML = '';
+    parseStatus.textContent = 'Drop a PDF or image to preview detected walls & rooms';
+  });
   document.getElementById('btn-add-floor').addEventListener('click', () => {
-    if (scannedFloors.length >= 5) return;
-    scannedFloors.push({ label: scannedFloors.length === 0 ? 'Ground floor' : `Floor ${scannedFloors.length + 1}`, fileName: '', canvas: null, textItems: [], spec: null });
+    if (scannedFloors.length >= 6) return;
+    scannedFloors.push({ label: scannedFloors.length === 0 ? 'Ground floor' : `Floor ${scannedFloors.length + 1}`, sortRank: scannedFloors.length, fileName: '', canvas: null, textItems: [], cadData: null, spec: null });
     selectedSlotIdx = scannedFloors.length - 1;
     renderFloorSlots();
   });
   [inpThresh, inpWidth].forEach((el) => el.addEventListener('input', async () => {
     document.getElementById('lbl-thresh').textContent = inpThresh.value;
     document.getElementById('lbl-width').textContent = inpWidth.value;
-    for (let i = 0; i < scannedFloors.length; i++) await reparseSlot(i);
+    await reparseAllSlots();
   }));
   inpHeight.addEventListener('input', () => { document.getElementById('lbl-height').textContent = inpHeight.value; });
 
@@ -984,23 +1060,32 @@ function init() {
       parseStatus.textContent = 'Please upload a PDF or floor-plan image first (or pick a demo preset above).';
       return;
     }
+    const sharedPlotBox = computeSharedPlotBox(validSlots);
     const specs = [];
     for (let i = 0; i < validSlots.length; i++) {
       const slot = validSlots[i];
       if (!slot.spec) {
-        slot.spec = await analyzeFloorSource(slot.canvas, { threshold: Number(inpThresh.value), widthM: Number(inpWidth.value), floorIndex: i, textItems: slot.textItems || [] });
+        slot.spec = await analyzeFloorSource(slot.canvas, {
+          threshold: Number(inpThresh.value),
+          widthM: Number(inpWidth.value),
+          floorIndex: i,
+          textItems: slot.textItems || [],
+          cadData: slot.cadData || null,
+          sharedPlotBox,
+        });
       }
       slot.spec.label = slot.label;
       specs.push(slot.spec);
     }
     const customPlan = buildPlanFromUploads({
-      name: inpName.value.trim() || 'My PDF Residence',
+      name: inpName.value.trim() || 'Custom Residence',
       style: inpStyle.value,
       includeRooftop: inpRooftop.checked,
       floorHeight: Number(inpHeight.value),
       floorSpecs: specs,
     });
     uploadModal.hidden = true;
+    applyTimeOfDay(15.5);
     loadPlanIntoScene(customPlan, true);
   });
 
@@ -1140,7 +1225,7 @@ function init() {
         sceneState.stairGroups.forEach((sg) => { sg.visible = true; sg.scale.y = 1; });
         buildAnim = null;
         buildToastText.textContent = `${plan.name} ready!`;
-        setView('arrival', false);
+        setView(plan.siteMode === 'urban_plot' ? 'f0' : 'arrival', false);
         setTimeout(() => { if (!buildAnim) buildToast.hidden = true; }, 2200);
       }
     }
@@ -1202,7 +1287,7 @@ function init() {
       sceneState.stairGroups.forEach((sg) => { sg.visible = true; sg.scale.y = 1; });
       buildAnim = null;
       buildToast.hidden = true;
-      setView('arrival', true);
+      setView(plan.siteMode === 'urban_plot' ? 'f0' : 'arrival', true);
     }
   };
   window.renderFrame = (t = 0) => stepFrame(0.016, t);
@@ -1217,7 +1302,7 @@ function init() {
   const loop = (ts) => {
     requestAnimationFrame(loop);
     const dt = Math.min(0.05, (ts - lastTs) / 1000); lastTs = ts;
-    if (!manualMode) stepFrame(dt, (ts - tStart) / 1000);
+    if (!manualMode && uploadModal.hidden) stepFrame(dt, (ts - tStart) / 1000);
   };
   requestAnimationFrame(loop);
 }
