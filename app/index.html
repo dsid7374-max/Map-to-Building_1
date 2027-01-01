@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23d49468' stroke-width='2'%3E%3Cpath d='M3 19V9l9-5 9 5v10'/%3E%3Cpath d='M8 19v-6h8v6'/%3E%3C/svg%3E" />
+  <title>Map to Building — Photorealistic 3D Floor Plan Walkthrough</title>
+</head>
+<body>
+  <canvas id="scene-canvas"></canvas>
+
+  <!-- Loading Overlay -->
+  <div id="loading-overlay">
+    <div class="loader-card">
+      <div class="loader-brand">MAP TO BUILDING</div>
+      <div class="loader-sub">Sculpting smooth architecture, PBR materials &amp; coastal scene…</div>
+      <div class="loader-bar"><div id="loader-fill"></div></div>
+    </div>
+  </div>
+
+  <!-- Top HUD Bar -->
+  <header id="hud-top" class="hud-layer">
+    <div class="left-group">
+      <div class="brand-badge">
+        <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+          <path d="M3 19V9l9-5 9 5v10" /><path d="M8 19v-6h8v6" /><path d="M2 19h20" />
+        </svg>
+        <span id="brand-name">Sora Residence</span>
+      </div>
+      <button type="button" id="btn-upload-open" class="upload-pill" title="Upload your own floor plan (multi-floor supported)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+        </svg>
+        <span>Upload Plan</span>
+      </button>
+    </div>
+
+    <nav class="mode-pill" aria-label="Lighting mode">
+      <button type="button" data-mode="day" class="active">Day</button>
+      <button type="button" data-mode="evening">Evening</button>
+      <button type="button" data-mode="night">Night</button>
+    </nav>
+
+    <div class="util-group">
+      <button type="button" id="btn-tour" class="icon-btn" title="Start guided agent house tour" aria-label="Play tour">
+        <svg id="ico-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+        <svg id="ico-pause" viewBox="0 0 24 24" fill="currentColor" style="display:none"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+      </button>
+      <button type="button" id="btn-sound" class="icon-btn" title="Toggle sound, footsteps & voice narration" aria-label="Sound">
+        <svg id="ico-sound-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M23 9l-6 6M17 9l6 6"/>
+        </svg>
+        <svg id="ico-sound-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="display:none">
+          <path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 010 7"/><path d="M19 5a9.5 9.5 0 010 14"/>
+        </svg>
+      </button>
+      <button type="button" id="btn-plan" class="text-btn" title="Interactive multi-floor minimap">Plan</button>
+      <button type="button" id="btn-fullscreen" class="icon-btn" title="Toggle fullscreen" aria-label="Fullscreen">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Vertical Multi-Floor Switcher (Cutaway / Floor Jump) -->
+  <nav id="floor-rail" class="floor-rail" aria-label="Floor switcher"></nav>
+
+  <!-- Interactive Hover Tooltip -->
+  <div id="hover-tooltip" hidden>Open drawer</div>
+
+  <!-- Real-Estate Agent Guided Tour Card -->
+  <div id="agent-card" hidden>
+    <div class="agent-top">
+      <div class="agent-badge">
+        <span class="agent-dot"></span>
+        <span id="agent-floor-tag">Ground floor</span>
+        <span class="sep">·</span>
+        <span id="agent-room-title">Coastal Lane</span>
+      </div>
+      <div class="agent-controls">
+        <button type="button" id="agent-prev" title="Previous stop">‹</button>
+        <button type="button" id="agent-next" title="Next stop">›</button>
+        <button type="button" id="agent-stop" title="Exit tour">×</button>
+      </div>
+    </div>
+    <div id="agent-caption">Welcome inside — walking from entrance to rooftop one room at a time.</div>
+    <div class="agent-progress"><div id="agent-progress-fill"></div></div>
+  </div>
+
+  <!-- Bottom Controls Hint -->
+  <div id="controls-hint">Drag to look · Click floor or WASD to walk · Press ▶ for Guided Tour · Upload any floor plan</div>
+
+  <!-- Bottom HUD Bar -->
+  <footer id="hud-bottom" class="hud-layer">
+    <div id="room-badge" class="room-badge">Entrance Gallery</div>
+    <button type="button" id="btn-places" class="places-btn">‹ Places ›</button>
+  </footer>
+
+  <!-- Places Quick-Jump Drawer -->
+  <aside id="places-drawer" hidden>
+    <div class="drawer-header">
+      <span>Places &amp; Floors</span>
+      <button type="button" id="close-places" class="close-btn" aria-label="Close">×</button>
+    </div>
+    <div id="places-list"></div>
+  </aside>
+
+  <!-- Multi-Floor Plan Minimap Modal -->
+  <section id="plan-modal" hidden>
+    <div class="plan-card">
+      <div class="plan-header">
+        <div id="plan-tabs" class="plan-tabs"></div>
+        <button type="button" id="close-plan" class="close-btn" aria-label="Close">×</button>
+      </div>
+      <div class="plan-canvas-wrap">
+        <canvas id="minimap-canvas" width="640" height="460"></canvas>
+      </div>
+      <div class="plan-hint">Switch floors above · Click anywhere on the plan to walk there</div>
+    </div>
+  </section>
+
+  <!-- Upload Floor Plan Studio Modal -->
+  <section id="upload-modal" hidden>
+    <div class="studio-card">
+      <div class="studio-header">
+        <div>
+          <div class="studio-title">Build from Your Floor Plan</div>
+          <div class="studio-sub">Upload 1 or multiple floor-plan images — detects walls, rooms &amp; generates stairs automatically in your browser (zero APIs).</div>
+        </div>
+        <button type="button" id="close-upload" class="close-btn" aria-label="Close">×</button>
+      </div>
+
+      <div class="studio-presets">
+        <span class="preset-label">Presets:</span>
+        <button type="button" class="preset-btn active" data-preset="sora3">Sora Residence (3 Levels)</button>
+        <button type="button" class="preset-btn" data-preset="duplex2">Courtyard Duplex (2 Levels)</button>
+        <button type="button" class="preset-btn" data-preset="loft1">Garden Loft (1 Level)</button>
+      </div>
+
+      <div class="studio-grid">
+        <div class="studio-left">
+          <div class="field-row">
+            <label>Project Name
+              <input id="inp-name" type="text" value="My Custom Residence" maxlength="36" />
+            </label>
+            <label>Style
+              <select id="inp-style">
+                <option value="coastal">Warm Coastal</option>
+                <option value="minimal">Minimal Oak</option>
+                <option value="stone">Contemporary Stone</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="floors-head">
+            <span>Floors (<span id="floor-count">1</span>)</span>
+            <button type="button" id="btn-add-floor" class="add-floor-btn">+ Add Floor</button>
+          </div>
+          <div id="floor-slots" class="floor-slots"></div>
+
+          <div class="field-row">
+            <label>Wall Threshold <span id="lbl-thresh">148</span>
+              <input id="inp-thresh" type="range" min="70" max="220" value="148" />
+            </label>
+            <label>Width (m) <span id="lbl-width">14</span>
+              <input id="inp-width" type="range" min="10" max="22" step="0.5" value="14" />
+            </label>
+          </div>
+          <div class="field-row check-row">
+            <label class="inline-check">
+              <input id="inp-rooftop" type="checkbox" checked />
+              Add Rooftop Pergola Terrace
+            </label>
+            <label>Floor Height (m) <span id="lbl-height">3.2</span>
+              <input id="inp-height" type="range" min="2.8" max="4.0" step="0.1" value="3.2" />
+            </label>
+          </div>
+        </div>
+
+        <div class="studio-right">
+          <div class="preview-label" id="parse-status">Upload an image to preview detected walls &amp; rooms</div>
+          <canvas id="upload-preview-canvas" width="420" height="320"></canvas>
+          <div class="studio-actions">
+            <button type="button" id="btn-build-3d" class="primary-build-btn">Build 3D Home →</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
