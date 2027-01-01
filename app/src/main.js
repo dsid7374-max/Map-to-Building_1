@@ -4,7 +4,8 @@ import './styles.css';
 import { createHighDetailTextures } from './textures.js';
 import { createSkyDome } from './shaders.js';
 import { buildPresetPlan } from './plans.js';
-import { analyzeFloorImage, buildPlanFromUploads } from './floorplanParser.js';
+import { isPdfFile, scanPdfDocument, loadImageToCanvas } from './pdfScanner.js';
+import { analyzeFloorSource, buildPlanFromUploads, ROOM_TYPE_OPTIONS } from './floorplanParser.js';
 import { buildCompleteResidence } from './sceneBuilder.js';
 import { ResidenceAudio } from './audio.js';
 
@@ -59,27 +60,32 @@ function init() {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog('#cfe2f0', 55, 310);
+  scene.fog = new THREE.Fog('#c4daeb', 55, 310);
 
-  // Rich interior+sky reflections via RoomEnvironment PMREMGenerator!
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.environment = envTex;
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 
   const initAspect = window.innerWidth / window.innerHeight;
   const camera = new THREE.PerspectiveCamera(initAspect < 1 ? 76 : 58, initAspect, 0.1, 460);
   let yaw = 0, pitch = 0;
-  const setLookAt = (arr) => {
+  let targetYaw = 0, targetPitch = 0;
+  let scrollVel = 0;
+  let camGoalPos = null;
+  let camGoalLook = null;
+
+  const setLookAt = (arr, instant = true) => {
     const dir = new THREE.Vector3(...arr).sub(camera.position).normalize();
-    yaw = Math.atan2(-dir.x, -dir.z);
-    pitch = Math.asin(THREE.MathUtils.clamp(dir.y, -0.95, 0.95));
+    const ny = Math.atan2(-dir.x, -dir.z);
+    const np = Math.asin(THREE.MathUtils.clamp(dir.y, -0.95, 0.95));
+    targetYaw = ny; targetPitch = np;
+    if (instant) { yaw = ny; pitch = np; }
   };
   const applyEuler = () => { camera.rotation.order = 'YXZ'; camera.rotation.set(pitch, yaw, 0); };
 
   const sky = createSkyDome();
   scene.add(sky.mesh);
 
-  const sunLight = new THREE.DirectionalLight('#fff6e6', 2.55);
+  const sunLight = new THREE.DirectionalLight('#fff3df', 2.15);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
   sunLight.shadow.camera.near = 2; sunLight.shadow.camera.far = 85;
@@ -89,7 +95,7 @@ function init() {
   sunLight.shadow.bias = -0.00045;
   scene.add(sunLight);
 
-  const hemiLight = new THREE.HemisphereLight('#c7dff5', '#dfd0ba', 0.92);
+  const hemiLight = new THREE.HemisphereLight('#a8cbe8', '#b8a082', 0.48);
   scene.add(hemiLight);
 
   const practicalLights = [];
@@ -103,7 +109,6 @@ function init() {
   let plan = buildPresetPlan('sora3');
   let sceneState = null;
   let currentMode = 'day';
-  let activeFloorCut = 'all'; // 'all' or numeric index
   let currentFloorIdx = 0;
   let minimapFloorIdx = 0;
 
@@ -115,6 +120,10 @@ function init() {
   let tourDuration = 48.0;
   let walkTarget = null;
   let manualMode = false;
+  let hovered = null;
+
+  // Floor-by-floor animated construction state
+  let buildAnim = null;
 
   const brandName = document.getElementById('brand-name');
   const floorRail = document.getElementById('floor-rail');
@@ -131,6 +140,8 @@ function init() {
   const agentFill = document.getElementById('agent-progress-fill');
   const tooltip = document.getElementById('hover-tooltip');
   const hint = document.getElementById('controls-hint');
+  const buildToast = document.getElementById('build-toast');
+  const buildToastText = document.getElementById('build-toast-text');
   const btnTour = document.getElementById('btn-tour');
   const icoPlay = document.getElementById('ico-play');
   const icoPause = document.getElementById('ico-pause');
@@ -179,19 +190,25 @@ function init() {
   }
 
   function applyFloorVisibility(val) {
-    activeFloorCut = val;
     if (sceneState) {
       sceneState.floorGroups.forEach((fg, idx) => {
         fg.visible = (val === 'all') ? true : (idx <= Number(val));
+        fg.scale.y = 1;
+      });
+      sceneState.stairGroups?.forEach((sg, idx) => {
+        sg.visible = (val === 'all') ? true : (idx < Number(val));
+        sg.scale.y = 1;
       });
     }
     floorRail.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.floor === String(val)));
   }
 
-  function loadPlanIntoScene(newPlan) {
+  function loadPlanIntoScene(newPlan, animateBuild = false) {
     plan = newPlan;
     setTour(false);
     walkTarget = null;
+    camGoalPos = null;
+    camGoalLook = null;
     manualMode = false;
     hovered = null;
     if (tooltip) tooltip.hidden = true;
@@ -200,19 +217,19 @@ function init() {
     rebuildPracticalLights();
     applyMode(currentMode);
 
-    // Build vertical floor rail switcher
     floorRail.innerHTML = '';
     const mkFloorBtn = (label, val) => {
       const b = document.createElement('button');
       b.type = 'button'; b.dataset.floor = String(val); b.textContent = label;
       b.addEventListener('click', () => {
+        buildAnim = null; buildToast.hidden = true;
         applyFloorVisibility(val);
         if (val !== 'all') {
           const vp = plan.viewpoints.find((v) => v.floorIndex === Number(val));
-          if (vp) jumpTo(vp);
+          if (vp) smoothJumpTo(vp);
         } else {
           const aerial = plan.viewpoints.find((v) => v.id === 'aerial');
-          if (aerial) jumpTo(aerial);
+          if (aerial) smoothJumpTo(aerial);
         }
       });
       floorRail.appendChild(b);
@@ -221,7 +238,7 @@ function init() {
     if (plan.floors.length > 1) mkFloorBtn('All', 'all');
     applyFloorVisibility('all');
 
-    // Populate Places drawer grouped by floor + Outside
+    // Places drawer
     placesList.innerHTML = '';
     const groups = [...new Set(plan.viewpoints.map((v) => v.group))];
     groups.forEach((gName) => {
@@ -231,7 +248,7 @@ function init() {
       plan.viewpoints.filter((v) => v.group === gName).forEach((vp) => {
         const b = document.createElement('button');
         b.type = 'button'; b.className = 'place-item'; b.textContent = vp.name;
-        b.addEventListener('click', () => { jumpTo(vp); placesDrawer.hidden = true; });
+        b.addEventListener('click', () => { smoothJumpTo(vp); placesDrawer.hidden = true; });
         grid.appendChild(b);
       });
       placesList.appendChild(grid);
@@ -251,17 +268,32 @@ function init() {
       planTabs.appendChild(t);
     });
 
-    // Continuous Real-Estate Agent Tour spline from entrance -> every room -> stairs -> every floor -> roof!
+    // Continuous Agent Tour spline
     const stops = plan.tourStops;
     tourPosCurve = new THREE.CatmullRomCurve3(stops.map((s) => new THREE.Vector3(...s.pos)), false, 'catmullrom', 0.35);
     tourLookCurve = new THREE.CatmullRomCurve3(stops.map((s) => new THREE.Vector3(...s.lookAt)), false, 'catmullrom', 0.35);
     tourDuration = Math.max(24, stops.length * 4.2);
 
-    const startVp = plan.viewpoints.find((v) => v.id === 'gallery') || plan.viewpoints[0];
-    camera.position.set(...startVp.pos);
-    setLookAt(startVp.lookAt);
-    currentFloorIdx = startVp.floorIndex || 0;
-    applyEuler();
+    if (animateBuild) {
+      // Floor-by-floor animated construction sequence!
+      sceneState.floorGroups.forEach((fg) => { fg.visible = false; fg.scale.y = 0.01; });
+      sceneState.stairGroups.forEach((sg) => { sg.visible = false; sg.scale.y = 0.01; });
+      const topY = plan.floors[plan.floors.length - 1].elevationY + 3;
+      const hw = Math.abs(plan.footprint.xMax);
+      const hd = Math.abs(plan.footprint.zMax);
+      camera.position.set(-hw - 8.5, topY + 6.5, -hd - 10.5);
+      setLookAt([0, topY * 0.35, 0], true);
+      applyEuler();
+      buildToast.hidden = false;
+      buildToastText.textContent = `Building ${plan.floors[0].name}…`;
+      buildAnim = { elapsed: 0, perFloor: 1.05, total: plan.floors.length };
+    } else {
+      const startVp = plan.viewpoints.find((v) => v.id === 'gallery') || plan.viewpoints[0];
+      camera.position.set(...startVp.pos);
+      setLookAt(startVp.lookAt, true);
+      currentFloorIdx = startVp.floorIndex || 0;
+      applyEuler();
+    }
     updateRoomHUD();
   }
 
@@ -269,28 +301,26 @@ function init() {
     let x = THREE.MathUtils.clamp(nx, -34, 34);
     let z = THREE.MathUtils.clamp(nz, -plan.footprint.zMax - 12, plan.footprint.zMax + 18);
     const fl = plan.floors[flIdx];
-    if (!fl) return [x, z];
-    if (!fl.isRooftop) {
-      fl.walls.forEach((w) => {
-        const [sx, sz] = w.start, [ex, ez] = w.end;
-        const dx = ex - sx, dz = ez - sz, len = Math.hypot(dx, dz);
-        if (len < 0.01) return;
-        const ux = dx / len, uz = dz / len;
-        const ops = (w.openings || []).filter((o) => o.type === 'door' && o.sill <= 0.05).sort((a, b) => a.offset - b.offset);
-        const segs = []; let cur = 0;
-        ops.forEach((o) => { if (o.offset > cur + 0.01) segs.push([cur, o.offset]); cur = o.offset + o.width; });
-        if (cur < len - 0.01) segs.push([cur, len]);
-        const halfT = w.t * 0.5 + PLAYER_R;
-        segs.forEach(([a, b]) => {
-          const ax = sx + ux * a, az = sz + uz * a, bx = sx + ux * b, bz = sz + uz * b;
-          const abx = bx - ax, abz = bz - az;
-          const t = THREE.MathUtils.clamp(((x - ax) * abx + (z - az) * abz) / (abx * abx + abz * abz), 0, 1);
-          const ddx = x - (ax + abx * t), ddz = z - (az + abz * t);
-          const dist = Math.hypot(ddx, ddz);
-          if (dist < halfT && dist > 1e-5) { x += (ddx / dist) * (halfT - dist); z += (ddz / dist) * (halfT - dist); }
-        });
+    if (!fl || fl.isRooftop) return [x, z];
+    fl.walls.forEach((w) => {
+      const [sx, sz] = w.start, [ex, ez] = w.end;
+      const dx = ex - sx, dz = ez - sz, len = Math.hypot(dx, dz);
+      if (len < 0.01) return;
+      const ux = dx / len, uz = dz / len;
+      const ops = (w.openings || []).filter((o) => o.type === 'door' && o.sill <= 0.05).sort((a, b) => a.offset - b.offset);
+      const segs = []; let cur = 0;
+      ops.forEach((o) => { if (o.offset > cur + 0.01) segs.push([cur, o.offset]); cur = o.offset + o.width; });
+      if (cur < len - 0.01) segs.push([cur, len]);
+      const halfT = w.t * 0.5 + PLAYER_R;
+      segs.forEach(([a, b]) => {
+        const ax = sx + ux * a, az = sz + uz * a, bx = sx + ux * b, bz = sz + uz * b;
+        const abx = bx - ax, abz = bz - az;
+        const t = THREE.MathUtils.clamp(((x - ax) * abx + (z - az) * abz) / (abx * abx + abz * abz), 0, 1);
+        const ddx = x - (ax + abx * t), ddz = z - (az + abz * t);
+        const dist = Math.hypot(ddx, ddz);
+        if (dist < halfT && dist > 1e-5) { x += (ddx / dist) * (halfT - dist); z += (ddz / dist) * (halfT - dist); }
       });
-    }
+    });
     return [x, z];
   }
 
@@ -318,8 +348,9 @@ function init() {
     icoPause.style.display = active ? '' : 'none';
     agentCard.hidden = !active;
     if (active) {
+      buildAnim = null; buildToast.hidden = true;
       applyFloorVisibility('all');
-      walkTarget = null;
+      walkTarget = null; camGoalPos = null; camGoalLook = null;
       dismissHint();
       if (startFrom !== null) tourTime = startFrom;
       else if (tourStopIdx < 0) tourTime = 0;
@@ -349,25 +380,22 @@ function init() {
     }
   }
 
-  function jumpTo(vp) {
-    setTour(false); walkTarget = null;
+  function smoothJumpTo(vp) {
+    setTour(false); walkTarget = null; scrollVel = 0;
     applyFloorVisibility('all');
-    camera.position.set(...vp.pos);
-    setLookAt(vp.lookAt);
+    camGoalPos = new THREE.Vector3(...vp.pos);
+    camGoalLook = new THREE.Vector3(...vp.lookAt);
     currentFloorIdx = vp.floorIndex || 0;
-    applyEuler(); updateRoomHUD();
   }
 
   function drawMinimap() {
     if (planModal.hidden) return;
     const ctx = minimapCanvas.getContext('2d');
     const W = minimapCanvas.width, H = minimapCanvas.height;
-    const fp = plan.footprint;
-    const pad = 2.6;
+    const fp = plan.footprint, pad = 2.6;
     const x0 = fp.xMin - pad, x1 = fp.xMax + pad, z0 = fp.zMin - pad, z1 = fp.zMax + pad;
     const sx = (x) => ((x - x0) / (x1 - x0)) * W;
     const sz = (z) => ((z - z0) / (z1 - z0)) * H;
-
     ctx.fillStyle = '#f7f4ee'; ctx.fillRect(0, 0, W, H);
     const fl = plan.floors[minimapFloorIdx] || plan.floors[0];
     fl.rooms.forEach((r) => {
@@ -398,8 +426,6 @@ function init() {
     });
     ctx.fillStyle = '#2e2923'; ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center';
     fl.rooms.forEach((r) => ctx.fillText(r.name, sx(0.5 * (r.bounds[0] + r.bounds[1])), sz(0.5 * (r.bounds[2] + r.bounds[3]))));
-
-    // Live player marker
     const px = sx(camera.position.x), pz = sz(camera.position.z);
     const ang = Math.atan2(-Math.cos(yaw), -Math.sin(yaw));
     ctx.fillStyle = 'rgba(184,100,67,0.28)';
@@ -418,17 +444,20 @@ function init() {
     const [cx, cz] = resolveCollisions(wx, wz, fl.index);
     setTour(false); walkTarget = null;
     applyFloorVisibility('all');
-    camera.position.set(cx, fl.elevationY + EYE_H, cz);
-    updateRoomHUD();
+    camGoalPos = new THREE.Vector3(cx, fl.elevationY + EYE_H, cz);
+    camGoalLook = null;
     planModal.hidden = true;
   });
 
-  // ── UPLOAD FLOOR PLAN STUDIO (Multi-Floor Real Client-Side CV Parser) ──
+  // ── SCAN PDF & FLOOR PLAN STUDIO ──────────────────────────────────────────
   const uploadModal = document.getElementById('upload-modal');
   const floorSlotsEl = document.getElementById('floor-slots');
   const floorCountEl = document.getElementById('floor-count');
   const previewCanvas = document.getElementById('upload-preview-canvas');
   const parseStatus = document.getElementById('parse-status');
+  const detectedRoomsEl = document.getElementById('detected-rooms');
+  const mainDropzone = document.getElementById('main-dropzone');
+  const multiInput = document.getElementById('inp-multi-file');
   const inpThresh = document.getElementById('inp-thresh');
   const inpWidth = document.getElementById('inp-width');
   const inpHeight = document.getElementById('inp-height');
@@ -436,147 +465,281 @@ function init() {
   const inpName = document.getElementById('inp-name');
   const inpStyle = document.getElementById('inp-style');
 
-  const uploadedFloors = [{ label: 'Ground floor', fileName: '', img: null, spec: null }];
+  const scannedFloors = []; // { label, fileName, canvas, textItems, spec }
+  let selectedSlotIdx = 0;
 
   async function reparseSlot(idx) {
-    const slot = uploadedFloors[idx];
-    if (!slot || !slot.img) return;
-    slot.spec = await analyzeFloorImage(slot.img, {
+    const slot = scannedFloors[idx];
+    if (!slot || !slot.canvas) return;
+    slot.spec = await analyzeFloorSource(slot.canvas, {
       threshold: Number(inpThresh.value),
       widthM: Number(inpWidth.value),
       floorIndex: idx,
+      textItems: slot.textItems || [],
     });
     slot.spec.label = slot.label;
-    drawUploadPreview(slot);
+    if (idx === selectedSlotIdx) {
+      drawUploadPreview(slot);
+      renderDetectedRooms(slot);
+    }
   }
 
   function drawUploadPreview(slot) {
     const ctx = previewCanvas.getContext('2d');
     const W = previewCanvas.width, H = previewCanvas.height;
-    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
-    if (slot.img) ctx.drawImage(slot.img, 0, 0, W, H);
+    ctx.fillStyle = '#faf7f2'; ctx.fillRect(0, 0, W, H);
+    if (!slot || !slot.canvas) return;
+    // Draw cropped wall view aligned cleanly to the real floor scan box
+    const [cx0, cy0, cw, ch] = slot.spec?.cropNorm || [0, 0, 1, 1];
+    ctx.drawImage(
+      slot.canvas,
+      cx0 * slot.canvas.width, cy0 * slot.canvas.height, cw * slot.canvas.width, ch * slot.canvas.height,
+      14, 14, W - 28, H - 28
+    );
     if (!slot.spec) return;
     const hw = slot.spec.widthM * 0.5, hd = slot.spec.depthM * 0.5;
-    const sx = (x) => ((x + hw) / slot.spec.widthM) * W;
-    const sz = (z) => ((z + hd) / slot.spec.depthM) * H;
-    ctx.fillStyle = 'rgba(212,148,104,0.22)';
+    const sx = (x) => 14 + ((x + hw) / slot.spec.widthM) * (W - 28);
+    const sz = (z) => 14 + ((z + hd) / slot.spec.depthM) * (H - 28);
+
     slot.spec.rooms.forEach((r) => {
       const rx0 = sx(r.bounds[0]), rz0 = sz(r.bounds[2]);
       const rw = sx(r.bounds[1]) - rx0, rh = sz(r.bounds[3]) - rz0;
-      ctx.fillRect(rx0, rz0, rw, rh);
-      ctx.strokeStyle = 'rgba(184,108,70,0.75)'; ctx.lineWidth = 1.5; ctx.strokeRect(rx0, rz0, rw, rh);
-      ctx.fillStyle = '#1f1b17'; ctx.font = 'bold 11px system-ui'; ctx.textAlign = 'center';
-      ctx.fillText(r.name, rx0 + rw * 0.5, rz0 + rh * 0.5);
       ctx.fillStyle = 'rgba(212,148,104,0.22)';
+      ctx.fillRect(rx0, rz0, rw, rh);
+      ctx.strokeStyle = 'rgba(184,108,70,0.85)'; ctx.lineWidth = 1.5; ctx.strokeRect(rx0, rz0, rw, rh);
+      ctx.font = 'bold 11px system-ui'; ctx.textAlign = 'center';
+      const tw = ctx.measureText(r.name).width + 12;
+      const lx = rx0 + rw * 0.5, ly = rz0 + rh * 0.5;
+      ctx.fillStyle = 'rgba(255,252,247,0.9)';
+      ctx.fillRect(lx - tw * 0.5, ly - 9, tw, 18);
+      ctx.fillStyle = '#1b1713';
+      ctx.fillText(r.name, lx, ly + 4);
     });
-    ctx.strokeStyle = '#1b1713'; ctx.lineWidth = 3.5;
+    ctx.strokeStyle = '#161310'; ctx.lineWidth = 3.2; ctx.lineCap = 'square';
     slot.spec.walls.forEach((w) => {
       ctx.beginPath(); ctx.moveTo(sx(w.start[0]), sz(w.start[1])); ctx.lineTo(sx(w.end[0]), sz(w.end[1])); ctx.stroke();
     });
-    parseStatus.textContent = `Detected ${slot.spec.rawPreviewStats.wallCount} walls & ${slot.spec.rawPreviewStats.roomCount} rooms on ${slot.label}`;
+    const st = slot.spec.rawPreviewStats;
+    parseStatus.textContent = `${slot.label}: ${st.wallCount} walls, ${st.roomCount} rooms (${slot.spec.widthM}×${slot.spec.depthM} m)${st.textLabelsMatched ? ` · ${st.textLabelsMatched} PDF labels read` : ''}`;
+  }
+
+  function renderDetectedRooms(slot) {
+    detectedRoomsEl.innerHTML = '';
+    if (!slot?.spec) return;
+    slot.spec.rooms.forEach((rm) => {
+      const chip = document.createElement('div');
+      chip.className = 'room-chip';
+      const span = document.createElement('span');
+      span.textContent = rm.name;
+      const sel = document.createElement('select');
+      ROOM_TYPE_OPTIONS.forEach((opt) => {
+        const o = document.createElement('option');
+        o.value = opt.value; o.textContent = opt.label;
+        if (rm.type === opt.value) o.selected = true;
+        sel.appendChild(o);
+      });
+      sel.addEventListener('change', () => {
+        rm.type = sel.value;
+        rm.floorMat = (rm.type === 'bedroom' || rm.type === 'master_bedroom' || rm.type === 'dining' || rm.type === 'office' || rm.type === 'lounge') ? 'oak' : (rm.type === 'rooftop' ? 'deck' : 'travertine');
+        const labelOpt = ROOM_TYPE_OPTIONS.find((o) => o.value === rm.type);
+        if (labelOpt) { rm.name = labelOpt.label; span.textContent = rm.name; }
+        drawUploadPreview(slot);
+      });
+      chip.append(span, sel);
+      detectedRoomsEl.appendChild(chip);
+    });
   }
 
   function renderFloorSlots() {
-    floorCountEl.textContent = String(uploadedFloors.length);
+    floorCountEl.textContent = String(scannedFloors.length);
     floorSlotsEl.innerHTML = '';
-    uploadedFloors.forEach((slot, idx) => {
+    if (!scannedFloors.length) {
+      floorSlotsEl.innerHTML = '<div class="floor-slot"><span class="floor-slot-file">No files yet — drop a PDF/image above or click + Add Floor</span></div>';
+      return;
+    }
+    scannedFloors.forEach((slot, idx) => {
       const row = document.createElement('div');
-      row.className = `floor-slot${slot.img ? ' has-file' : ''}`;
+      row.className = `floor-slot${slot.canvas ? ' has-file' : ''}${idx === selectedSlotIdx ? ' selected' : ''}`;
       row.innerHTML = `
         <div class="floor-slot-left">
           <span class="floor-slot-name">${slot.label}</span>
-          <span class="floor-slot-file">${slot.fileName || 'No image selected (uses auto layout)'}</span>
+          <span class="floor-slot-file">${slot.fileName || 'Empty slot — upload PDF or image'}</span>
         </div>
         <div class="floor-slot-actions">
-          <label class="slot-upload-btn">Upload<input type="file" accept="image/*" /></label>
-          ${idx > 0 ? '<button type="button" class="slot-del-btn" title="Remove floor">×</button>' : ''}
+          <label class="slot-upload-btn">PDF/Img<input type="file" accept=".pdf,application/pdf,image/*" /></label>
+          <button type="button" class="slot-del-btn" title="Remove floor">×</button>
         </div>
       `;
-      row.querySelector('input[type="file"]').addEventListener('change', (e) => {
+      row.addEventListener('click', (e) => {
+        if (e.target.tagName === 'INPUT' || e.target.tagName === 'BUTTON' || e.target.closest('label')) return;
+        selectedSlotIdx = idx;
+        renderFloorSlots();
+        drawUploadPreview(slot);
+        renderDetectedRooms(slot);
+      });
+      row.querySelector('input[type="file"]').addEventListener('change', async (e) => {
         const f = e.target.files?.[0];
         if (!f) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-          const img = new Image();
-          img.onload = async () => {
-            slot.img = img; slot.fileName = f.name;
-            await reparseSlot(idx);
-            renderFloorSlots();
-          };
-          img.src = reader.result;
-        };
-        reader.readAsDataURL(f);
+        await ingestFileIntoSlot(f, idx);
       });
-      const del = row.querySelector('.slot-del-btn');
-      if (del) del.addEventListener('click', () => { uploadedFloors.splice(idx, 1); renderFloorSlots(); });
+      row.querySelector('.slot-del-btn').addEventListener('click', () => {
+        scannedFloors.splice(idx, 1);
+        selectedSlotIdx = Math.max(0, Math.min(selectedSlotIdx, scannedFloors.length - 1));
+        renderFloorSlots();
+        if (scannedFloors[selectedSlotIdx]) {
+          drawUploadPreview(scannedFloors[selectedSlotIdx]);
+          renderDetectedRooms(scannedFloors[selectedSlotIdx]);
+        } else {
+          const ctx = previewCanvas.getContext('2d');
+          ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, previewCanvas.width, previewCanvas.height);
+          detectedRoomsEl.innerHTML = '';
+          parseStatus.textContent = 'Drop a PDF or image to preview detected walls & rooms';
+        }
+      });
       floorSlotsEl.appendChild(row);
     });
   }
-  renderFloorSlots();
+
+  async function ingestFileIntoSlot(file, idx) {
+    try {
+      parseStatus.textContent = `Scanning ${file.name}…`;
+      if (isPdfFile(file)) {
+        const buf = await file.arrayBuffer();
+        const pages = await scanPdfDocument(buf, { singlePageOnly: true, onProgress: (_, __, msg) => { parseStatus.textContent = msg; } });
+        const pg = pages[0];
+        scannedFloors[idx] = { label: scannedFloors[idx]?.label || pg.suggestedLabel, fileName: `${file.name} (p.1)`, canvas: pg.canvas, textItems: pg.textItems, spec: null };
+      } else {
+        const imgData = await loadImageToCanvas(file);
+        scannedFloors[idx] = { label: scannedFloors[idx]?.label || `Floor ${idx + 1}`, fileName: file.name, canvas: imgData.canvas, textItems: [], spec: null };
+      }
+      selectedSlotIdx = idx;
+      await reparseSlot(idx);
+      renderFloorSlots();
+    } catch (err) {
+      parseStatus.textContent = `Error reading file: ${err.message}`;
+    }
+  }
+
+  async function ingestMultiFiles(fileList) {
+    const files = [...fileList];
+    if (!files.length) return;
+    try {
+      scannedFloors.length = 0;
+      for (const file of files) {
+        if (isPdfFile(file)) {
+          parseStatus.textContent = `Opening PDF ${file.name}…`;
+          const buf = await file.arrayBuffer();
+          const pages = await scanPdfDocument(buf, {
+            maxPages: 5,
+            onProgress: (p, n, msg) => { parseStatus.textContent = msg; },
+          });
+          pages.forEach((pg) => {
+            scannedFloors.push({
+              label: pg.suggestedLabel,
+              fileName: `${file.name} · Page ${pg.pageNumber}/${pg.totalPages}`,
+              canvas: pg.canvas,
+              textItems: pg.textItems,
+              spec: null,
+            });
+          });
+        } else {
+          parseStatus.textContent = `Scanning image ${file.name}…`;
+          const imgData = await loadImageToCanvas(file);
+          const idx = scannedFloors.length;
+          scannedFloors.push({
+            label: idx === 0 ? 'Ground floor' : `Floor ${idx + 1}`,
+            fileName: file.name,
+            canvas: imgData.canvas,
+            textItems: [],
+            spec: null,
+          });
+        }
+      }
+      inpName.value = files[0].name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 32) || 'My PDF Building';
+      selectedSlotIdx = 0;
+      for (let i = 0; i < scannedFloors.length; i++) await reparseSlot(i);
+      renderFloorSlots();
+      drawUploadPreview(scannedFloors[0]);
+      renderDetectedRooms(scannedFloors[0]);
+    } catch (err) {
+      parseStatus.textContent = `Scan error: ${err.message}`;
+    }
+  }
+
+  multiInput.addEventListener('change', (e) => {
+    if (e.target.files?.length) ingestMultiFiles(e.target.files);
+  });
+  ['dragover', 'dragenter'].forEach((ev) => mainDropzone.addEventListener(ev, (e) => { e.preventDefault(); mainDropzone.classList.add('dragover'); }));
+  ['dragleave', 'drop'].forEach((ev) => mainDropzone.addEventListener(ev, (e) => { e.preventDefault(); mainDropzone.classList.remove('dragover'); }));
+  mainDropzone.addEventListener('drop', (e) => {
+    if (e.dataTransfer?.files?.length) ingestMultiFiles(e.dataTransfer.files);
+  });
 
   document.getElementById('btn-add-floor').addEventListener('click', () => {
-    if (uploadedFloors.length >= 4) return;
-    uploadedFloors.push({ label: `Floor ${uploadedFloors.length + 1}`, fileName: '', img: null, spec: null });
+    if (scannedFloors.length >= 5) return;
+    scannedFloors.push({ label: scannedFloors.length === 0 ? 'Ground floor' : `Floor ${scannedFloors.length + 1}`, fileName: '', canvas: null, textItems: [], spec: null });
+    selectedSlotIdx = scannedFloors.length - 1;
     renderFloorSlots();
   });
-  [inpThresh, inpWidth].forEach((el) => el.addEventListener('input', () => {
+  [inpThresh, inpWidth].forEach((el) => el.addEventListener('input', async () => {
     document.getElementById('lbl-thresh').textContent = inpThresh.value;
     document.getElementById('lbl-width').textContent = inpWidth.value;
-    uploadedFloors.forEach((_, i) => reparseSlot(i));
+    for (let i = 0; i < scannedFloors.length; i++) await reparseSlot(i);
   }));
   inpHeight.addEventListener('input', () => { document.getElementById('lbl-height').textContent = inpHeight.value; });
 
   document.querySelectorAll('.preset-btn').forEach((btn) => btn.addEventListener('click', () => {
     document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
-    loadPlanIntoScene(buildPresetPlan(btn.dataset.preset));
+    loadPlanIntoScene(buildPresetPlan(btn.dataset.preset), true);
     uploadModal.hidden = true;
   }));
 
   document.getElementById('btn-build-3d').addEventListener('click', async () => {
+    const validSlots = scannedFloors.filter((s) => s.canvas !== null);
+    if (!validSlots.length) {
+      parseStatus.textContent = 'Please upload a PDF or floor-plan image first (or pick a demo preset above).';
+      return;
+    }
     const specs = [];
-    for (let i = 0; i < uploadedFloors.length; i++) {
-      const slot = uploadedFloors[i];
-      if (slot.img && !slot.spec) await reparseSlot(i);
-      if (slot.spec) specs.push(slot.spec);
-      else {
-        // Fallback template matching uploaded floor count cleanly
-        const p = buildPresetPlan('sora3');
-        const srcFl = p.floors[Math.min(i, 1)];
-        specs.push({
-          label: slot.label,
+    for (let i = 0; i < validSlots.length; i++) {
+      const slot = validSlots[i];
+      if (!slot.spec) {
+        slot.spec = await analyzeFloorSource(slot.canvas, {
+          threshold: Number(inpThresh.value),
           widthM: Number(inpWidth.value),
-          depthM: 10.0,
-          walls: srcFl.walls,
-          rooms: srcFl.rooms,
+          floorIndex: i,
+          textItems: slot.textItems || [],
         });
       }
+      slot.spec.label = slot.label;
+      specs.push(slot.spec);
     }
     const customPlan = buildPlanFromUploads({
-      name: inpName.value.trim() || 'Custom Residence',
+      name: inpName.value.trim() || 'My PDF Building',
       style: inpStyle.value,
       includeRooftop: inpRooftop.checked,
       floorHeight: Number(inpHeight.value),
       floorSpecs: specs,
     });
-    loadPlanIntoScene(customPlan);
     uploadModal.hidden = true;
+    loadPlanIntoScene(customPlan, true);
   });
 
+  renderFloorSlots();
+
   // Wire HUD buttons
-  document.getElementById('btn-upload-open').addEventListener('click', () => { uploadModal.hidden = false; });
+  document.getElementById('btn-upload-open').addEventListener('click', () => { uploadModal.hidden = false; uploadModal.scrollTop = 0; });
   document.getElementById('close-upload').addEventListener('click', () => { uploadModal.hidden = true; });
   document.querySelectorAll('.mode-pill button').forEach((b) => b.addEventListener('click', () => applyMode(b.dataset.mode)));
   btnTour.addEventListener('click', () => setTour(!tourActive));
   document.getElementById('agent-stop').addEventListener('click', () => setTour(false));
   document.getElementById('agent-prev').addEventListener('click', () => {
-    const step = tourDuration / plan.tourStops.length;
-    tourTime = Math.max(0, tourTime - step);
+    tourTime = Math.max(0, tourTime - tourDuration / plan.tourStops.length);
     tourStopIdx = -1; syncTourUI(tourTime / tourDuration);
   });
   document.getElementById('agent-next').addEventListener('click', () => {
-    const step = tourDuration / plan.tourStops.length;
-    tourTime = (tourTime + step) % tourDuration;
+    tourTime = (tourTime + tourDuration / plan.tourStops.length) % tourDuration;
     tourStopIdx = -1; syncTourUI(tourTime / tourDuration);
   });
   document.getElementById('btn-sound').addEventListener('click', () => {
@@ -593,12 +756,19 @@ function init() {
     else document.exitFullscreen?.();
   });
 
-  // Pointer & Keyboard navigation + Interactive drawers/doors
+  // Smooth scrolling, inertial wheel dolly & drag look
   const raycaster = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
   const keys = new Set();
-  let dragging = false, dragDist = 0, lastX = 0, lastY = 0, hovered = null;
+  let dragging = false, dragDist = 0, lastX = 0, lastY = 0;
   const dismissHint = () => hint.classList.add('hidden');
+
+  canvas.addEventListener('wheel', (e) => {
+    if (!uploadModal.hidden || !planModal.hidden) return;
+    e.preventDefault();
+    dismissHint(); setTour(false); camGoalPos = null; camGoalLook = null; walkTarget = null;
+    scrollVel += THREE.MathUtils.clamp(-e.deltaY * 0.012, -3.5, 3.5);
+  }, { passive: false });
 
   function checkHover(cx, cy) {
     if (!sceneState) return;
@@ -623,9 +793,9 @@ function init() {
       const dx = e.clientX - lastX, dy = e.clientY - lastY;
       dragDist += Math.hypot(dx, dy); lastX = e.clientX; lastY = e.clientY;
       if (dragDist > 3) {
-        setTour(false);
-        yaw -= dx * 0.0042;
-        pitch = THREE.MathUtils.clamp(pitch - dy * 0.0038, -1.25, 1.25);
+        setTour(false); camGoalPos = null; camGoalLook = null;
+        targetYaw -= dx * 0.0046;
+        targetPitch = THREE.MathUtils.clamp(targetPitch - dy * 0.004, -1.25, 1.25);
         renderer.setPixelRatio(1.0);
       }
     }
@@ -643,9 +813,10 @@ function init() {
         ndc.x = (e.clientX / window.innerWidth) * 2 - 1; ndc.y = -(e.clientY / window.innerHeight) * 2 + 1;
         raycaster.setFromCamera(ndc, camera);
         const pt = new THREE.Vector3();
-        if (raycaster.ray.intersectPlane(plane, pt) && pt.distanceTo(camera.position) < 22) {
+        if (raycaster.ray.intersectPlane(plane, pt) && pt.distanceTo(camera.position) < 24) {
           const [cx, cz] = resolveCollisions(pt.x, pt.z, currentFloorIdx);
-          setTour(false); walkTarget = new THREE.Vector3(cx, flY + EYE_H, cz);
+          setTour(false); camGoalPos = null; camGoalLook = null;
+          walkTarget = new THREE.Vector3(cx, flY + EYE_H, cz);
         }
       }
     }
@@ -653,7 +824,7 @@ function init() {
   window.addEventListener('keydown', (e) => {
     keys.add(e.code);
     if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
-      dismissHint(); setTour(false); walkTarget = null;
+      dismissHint(); setTour(false); walkTarget = null; camGoalPos = null; camGoalLook = null;
     }
   });
   window.addEventListener('keyup', (e) => keys.delete(e.code));
@@ -670,17 +841,65 @@ function init() {
       sceneState.interactables.forEach((it) => it.update(dt));
     }
 
+    // Animated floor-by-floor building rise!
+    if (buildAnim && sceneState) {
+      buildAnim.elapsed += dt;
+      const curFl = Math.floor(buildAnim.elapsed / buildAnim.perFloor);
+      sceneState.floorGroups.forEach((fg, idx) => {
+        const localT = (buildAnim.elapsed - idx * buildAnim.perFloor) / buildAnim.perFloor;
+        if (localT <= 0) { fg.visible = false; }
+        else {
+          fg.visible = true;
+          const e = 1 - Math.pow(1 - Math.min(1, localT * 1.15), 3);
+          fg.scale.y = Math.max(0.01, e);
+        }
+      });
+      sceneState.stairGroups.forEach((sg, idx) => {
+        const localT = (buildAnim.elapsed - (idx + 0.6) * buildAnim.perFloor) / (buildAnim.perFloor * 0.7);
+        sg.visible = localT > 0;
+        if (localT > 0) sg.scale.y = Math.max(0.01, 1 - Math.pow(1 - Math.min(1, localT), 3));
+      });
+      if (curFl < buildAnim.total) {
+        buildToastText.textContent = `Building ${plan.floors[curFl].name} (${curFl + 1}/${buildAnim.total})…`;
+      } else {
+        sceneState.floorGroups.forEach((fg) => { fg.visible = true; fg.scale.y = 1; });
+        sceneState.stairGroups.forEach((sg) => { sg.visible = true; sg.scale.y = 1; });
+        buildToastText.textContent = `${plan.name} ready — press ▶ for guided tour!`;
+        setTimeout(() => { if (!buildAnim) buildToast.hidden = true; }, 2800);
+        buildAnim = null;
+      }
+    }
+
+    // Silky smooth exponential damping on camera look & wheel scroll
+    const damp = 1 - Math.exp(-dt * 11);
+    yaw += (targetYaw - yaw) * damp;
+    pitch += (targetPitch - pitch) * damp;
+
     if (tourActive && !manualMode && tourPosCurve) {
       tourTime += dt;
       if (tourTime >= tourDuration) tourTime = 0;
       const u = tourTime / tourDuration;
-      camera.position.copy(tourPosCurve.getPointAt(u));
+      camera.position.lerp(tourPosCurve.getPointAt(u), 1 - Math.exp(-dt * 7));
       const lk = tourLookCurve.getPointAt(u);
-      setLookAt([lk.x, lk.y, lk.z]);
+      setLookAt([lk.x, lk.y, lk.z], false);
       syncTourUI(u);
       applyEuler();
       updateRoomHUD();
     } else if (!manualMode) {
+      // Smooth jump transition to any floor / room
+      if (camGoalPos) {
+        camera.position.lerp(camGoalPos, 1 - Math.exp(-dt * 5.2));
+        if (camGoalLook) setLookAt([camGoalLook.x, camGoalLook.y, camGoalLook.z], false);
+        if (camera.position.distanceTo(camGoalPos) < 0.06) camGoalPos = null;
+      }
+      // Inertial wheel dolly scrolling forward/backward
+      if (Math.abs(scrollVel) > 0.01) {
+        const fwd = new THREE.Vector3();
+        camera.getWorldDirection(fwd);
+        camera.position.addScaledVector(fwd, scrollVel * dt * 3.0);
+        if (camera.position.y < EYE_H - 0.1) camera.position.y = EYE_H;
+        scrollVel *= Math.exp(-dt * 6.5);
+      }
       const px0 = camera.position.x, pz0 = camera.position.z;
       const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
       const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
@@ -690,14 +909,14 @@ function init() {
       if (keys.has('KeyD') || keys.has('ArrowRight')) mv.add(right);
       if (keys.has('KeyA') || keys.has('ArrowLeft')) mv.sub(right);
       if (mv.lengthSq() > 0) {
-        mv.normalize().multiplyScalar(3.5 * dt);
+        mv.normalize().multiplyScalar(3.6 * dt);
         const [cx, cz] = resolveCollisions(camera.position.x + mv.x, camera.position.z + mv.z, currentFloorIdx);
         camera.position.x = cx; camera.position.z = cz;
       } else if (walkTarget) {
         const to = new THREE.Vector3().subVectors(walkTarget, camera.position); to.y = 0;
         if (to.length() < 0.08) walkTarget = null;
         else {
-          to.normalize().multiplyScalar(Math.min(to.length(), 3.6 * dt));
+          to.normalize().multiplyScalar(Math.min(to.length(), 3.8 * dt));
           const [cx, cz] = resolveCollisions(camera.position.x + to.x, camera.position.z + to.z, currentFloorIdx);
           camera.position.x = cx; camera.position.z = cz;
         }
@@ -717,23 +936,17 @@ function init() {
   window.setViewpoint = (id) => {
     const vp = plan.viewpoints.find((v) => v.id === id);
     if (!vp) return;
-    dismissHint(); setTour(false); manualMode = true;
+    dismissHint(); setTour(false); manualMode = true; buildAnim = null; buildToast.hidden = true;
     applyFloorVisibility('all');
-    camera.position.set(...vp.pos); setLookAt(vp.lookAt); applyEuler(); updateRoomHUD();
+    camera.position.set(...vp.pos); setLookAt(vp.lookAt, true); applyEuler(); updateRoomHUD();
   };
   window.openDrawers = (open = true) => {
     sceneState?.interactables.forEach((it) => { if (it.labelOpen.includes('drawer')) { it.open = open; it.progress = open ? 0.85 : 0; it.update(1.0); } });
   };
-  window.triggerTourStop = (idx) => {
-    dismissHint(); manualMode = true;
-    setTour(true, (idx / plan.tourStops.length) * tourDuration);
-    const st = plan.tourStops[Math.min(idx, plan.tourStops.length - 1)];
-    camera.position.set(...st.pos); setLookAt(st.lookAt); applyEuler();
-    syncTourUI(idx / plan.tourStops.length);
-  };
+  window.getFloorCount = () => plan.floors.length;
   window.renderFrame = (t = 0) => stepFrame(0.016, t);
 
-  loadPlanIntoScene(plan);
+  loadPlanIntoScene(plan, false);
   setProg(100);
   document.getElementById('loading-overlay').classList.add('done');
   window.__ready = true;

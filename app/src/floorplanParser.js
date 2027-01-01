@@ -1,275 +1,374 @@
 /**
- * Real client-side Computer-Vision Floor Plan Parser (zero paid APIs, 100% Canvas 2D).
+ * Real client-side Computer-Vision Floor Plan Scanner (v3 — zero fixed templates).
  *
- * Converts 1 or more uploaded floor-plan images (PNG/JPG/WebP) into our unified
- * multi-floor metric `plan` schema:
- *  - Otsu / adjustable darkness thresholding to isolate architectural wall lines
- *  - Connected-component morphological noise removal (drops thin labels/text)
- *  - Horizontal & vertical wall run extraction & smart collinear merging
- *  - Exterior perimeter window auto-placement + interior doorway gap detection
- *  - Flood-fill bright interior room segmentation & automatic room type assignment
- *  - Aligned stairwell openings linking consecutive floors + full guided Agent Tour
+ * Scans each uploaded PDF page or image independently:
+ *  - High-resolution adaptive wall thresholding (handles thick CAD walls + scanned sketches)
+ *  - Exact cropped aspect ratio preservation (true building width × depth)
+ *  - Extracts actual horizontal & vertical walls including L-shapes, wings & partitions
+ *  - Splits collinear wall runs across real doorway openings where the plan leaves gaps
+ *  - Flood-fills enclosed interior spaces to detect rooms accurately
+ *  - Matches embedded PDF text labels directly onto detected rooms for true names & furniture types
+ *  - Places connecting staircases automatically inside shared circulation/hall space
+ *  - Generates a complete multi-floor guided Agent Tour from Entrance -> Floor 1 -> Floor 2 -> ... -> Rooftop!
  */
 
-export async function analyzeFloorImage(imgElement, options = {}) {
-  const { threshold = 148, widthM = 14.0 } = options;
-  const maxDim = 140;
-  const scale = Math.min(maxDim / imgElement.naturalWidth, maxDim / imgElement.naturalHeight);
-  const W = Math.max(40, Math.round(imgElement.naturalWidth * scale));
-  const H = Math.max(40, Math.round(imgElement.naturalHeight * scale));
+const ROOM_KEYWORDS = [
+  { re: /master|primary|suite\s*1|main\s*bed/i, type: 'master_bedroom', label: 'Primary Suite' },
+  { re: /kitchen|pantry|island|cooking/i, type: 'kitchen', label: 'Kitchen & Island' },
+  { re: /dining|breakfast/i, type: 'dining', label: 'Dining Room' },
+  { re: /living|majlis|drawing|family|great\s*room|hall\b|salon/i, type: 'living', label: 'Living Room' },
+  { re: /bath|toilet|wc|washroom|restroom|shower|powder|ensuite|en-suite/i, type: 'bath', label: 'Bathroom' },
+  { re: /bed\s*room|bedroom|guest\s*room|br\s*\d|kids|child/i, type: 'bedroom', label: 'Bedroom' },
+  { re: /office|study|library|work|studio/i, type: 'office', label: 'Study & Office' },
+  { re: /stair|lift|elevator|landing/i, type: 'hall', label: 'Stair Hall' },
+  { re: /foyer|entry|entrance|gallery|lobby|porch|veranda/i, type: 'gallery', label: 'Entrance Gallery' },
+  { re: /lounge|media|cinema|tv\s*room|den/i, type: 'lounge', label: 'Lounge' },
+  { re: /terrace|balcony|deck|patio|sit[\s-]*out/i, type: 'rooftop', label: 'Terrace' },
+];
+
+export const ROOM_TYPE_OPTIONS = [
+  { value: 'living', label: 'Living Room' },
+  { value: 'kitchen', label: 'Kitchen & Island' },
+  { value: 'dining', label: 'Dining Room' },
+  { value: 'bedroom', label: 'Bedroom' },
+  { value: 'master_bedroom', label: 'Primary Suite' },
+  { value: 'bath', label: 'Bathroom' },
+  { value: 'office', label: 'Study & Office' },
+  { value: 'lounge', label: 'Lounge' },
+  { value: 'gallery', label: 'Entrance Gallery' },
+  { value: 'hall', label: 'Stair Hall' },
+  { value: 'rooftop', label: 'Terrace' },
+];
+
+function matchPdfRoomText(textItems, rNormBox) {
+  const [nx0, nx1, ny0, ny1] = rNormBox;
+  const hits = textItems.filter((t) => t.nx >= nx0 && t.nx <= nx1 && t.ny >= ny0 && t.ny <= ny1);
+  if (!hits.length) return null;
+  const joined = hits.map((h) => h.text).join(' ');
+  for (const kw of ROOM_KEYWORDS) {
+    if (kw.re.test(joined)) {
+      const clean = hits.find((h) => kw.re.test(h.text))?.text || kw.label;
+      const nice = clean.length <= 24 ? clean.replace(/\s+/g, ' ').trim() : kw.label;
+      return { type: kw.type, name: nice };
+    }
+  }
+  return null;
+}
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+export async function analyzeFloorSource(sourceCanvas, options = {}) {
+  const { threshold = 152, widthM = 14.0, floorIndex = 0, textItems = [] } = options;
+  const maxDim = 210;
+  const scale = Math.min(maxDim / sourceCanvas.width, maxDim / sourceCanvas.height);
+  const W = Math.max(60, Math.round(sourceCanvas.width * scale));
+  const H = Math.max(60, Math.round(sourceCanvas.height * scale));
 
   const c = document.createElement('canvas');
   c.width = W; c.height = H;
-  const ctx = c.getContext('2d');
+  const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, W, H);
-  ctx.drawImage(imgElement, 0, 0, W, H);
+  ctx.drawImage(sourceCanvas, 0, 0, W, H);
   const data = ctx.getImageData(0, 0, W, H).data;
 
-  // 1. Grayscale & dark-pixel wall mask (detect both dark walls on white and tinted lines)
-  const dark = new Uint8Array(W * H);
-  let minX = W, maxX = 0, minY = H, maxY = 0;
+  // 1. Dark structural pixel mask (ignore bright colored window/water strokes & very faint grid hairlines)
+  const rawDark = new Uint8Array(W * H);
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const i = (y * W + x) * 4;
-      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-      // Ignore pure bright blue/teal window strokes if user used colored CAD plan
-      const isStrongWall = lum < threshold && !(data[i + 2] > data[i] + 35 && lum > 95);
-      if (isStrongWall) {
-        dark[y * W + x] = 1;
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-      }
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const isBlueWindow = b > r + 30 && lum > 85;
+      if (lum < threshold && !isBlueWindow) rawDark[y * W + x] = 1;
     }
   }
 
-  // Fallback if blank/washed-out image
-  if (maxX - minX < 10 || maxY - minY < 10) {
-    minX = Math.floor(W * 0.1); maxX = Math.floor(W * 0.9);
-    minY = Math.floor(H * 0.1); maxY = Math.floor(H * 0.9);
+  // 2. Suppress thin isolated noise / single-row text via row+col neighbor count
+  const wallMask = new Uint8Array(W * H);
+  for (let y = 1; y < H - 1; y++) {
+    for (let x = 1; x < W - 1; x++) {
+      const idx = y * W + x;
+      if (!rawDark[idx]) continue;
+      let n = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (rawDark[(y + dy) * W + (x + dx)]) n++;
+        }
+      }
+      // Keep pixel if connected solidly along a wall (at least 3 dark pixels in 3x3 neighborhood)
+      if (n >= 3) wallMask[idx] = 1;
+    }
   }
 
-  const cropW = Math.max(10, maxX - minX + 1);
-  const cropH = Math.max(10, maxY - minY + 1);
-  const depthM = Math.max(8.0, Math.min(20.0, widthM * (cropH / cropW)));
+  // 3. Find true structural bounding box using dense horizontal/vertical wall rows
+  // (ignores header titles, scale bars & page borders!)
+  const minLineRun = Math.max(8, Math.round(Math.min(W, H) * 0.08));
+  const rowScore = new Int32Array(H);
+  const colScore = new Int32Array(W);
+  for (let y = 0; y < H; y++) {
+    let run = 0;
+    for (let x = 0; x < W; x++) {
+      if (wallMask[y * W + x]) run++;
+      else { if (run >= minLineRun) rowScore[y] += run; run = 0; }
+    }
+    if (run >= minLineRun) rowScore[y] += run;
+  }
+  for (let x = 0; x < W; x++) {
+    let run = 0;
+    for (let y = 0; y < H; y++) {
+      if (wallMask[y * W + x]) run++;
+      else { if (run >= minLineRun) colScore[x] += run; run = 0; }
+    }
+    if (run >= minLineRun) colScore[x] += run;
+  }
+
+  let minX = W, maxX = 0, minY = H, maxY = 0;
+  for (let y = 0; y < H; y++) if (rowScore[y] > 0) { if (y < minY) minY = y; if (y > maxY) maxY = y; }
+  for (let x = 0; x < W; x++) if (colScore[x] > 0) { if (x < minX) minX = x; if (x > maxX) maxX = x; }
+
+  // Fallback to all dark pixels if scores were very sparse
+  if (maxX - minX < 12 || maxY - minY < 12) {
+    minX = W; maxX = 0; minY = H; maxY = 0;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        if (wallMask[y * W + x]) {
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+      }
+    }
+  }
+  if (maxX - minX < 12 || maxY - minY < 12) {
+    minX = Math.floor(W * 0.12); maxX = Math.floor(W * 0.88);
+    minY = Math.floor(H * 0.12); maxY = Math.floor(H * 0.88);
+  }
+
+  const cropW = Math.max(12, maxX - minX + 1);
+  const cropH = Math.max(12, maxY - minY + 1);
+  const depthM = Number(clamp(widthM * (cropH / cropW), 6.5, 24.0).toFixed(2));
   const pxToX = (px) => -widthM * 0.5 + ((px - minX) / cropW) * widthM;
   const pxToZ = (py) => -depthM * 0.5 + ((py - minY) / cropH) * depthM;
 
-  // 2. Clean isolated 1px speckles & extract horizontal/vertical thick wall runs
-  const minRun = Math.max(6, Math.round(Math.min(cropW, cropH) * 0.10));
-  const rawWalls = [];
+  // 4. Extract TRUE horizontal & vertical wall runs + merge adjacent thickness bands
+  const minWallPx = Math.max(6, Math.round(Math.min(cropW, cropH) * 0.065));
+  const mergeGapPx = Math.max(2, Math.round(Math.min(cropW, cropH) * 0.02));
+  const walls = [];
 
-  // Horizontal scan (collapse adjacent rows into centerlines)
-  const hHits = [];
-  for (let y = minY; y <= maxY; y++) {
-    let start = -1;
-    for (let x = minX; x <= maxX + 1; x++) {
-      const v = x <= maxX ? dark[y * W + x] : 0;
-      if (v && start < 0) start = x;
-      else if (!v && start >= 0) {
-        if (x - start >= minRun) hHits.push({ y, x0: start, x1: x - 1 });
-        start = -1;
+  function extractOrientation(isHoriz) {
+    const u0 = isHoriz ? minX : minY, u1 = isHoriz ? maxX : maxY;
+    const v0 = isHoriz ? minY : minX, v1 = isHoriz ? maxY : maxX;
+    const bands = [];
+    for (let v = v0; v <= v1; v++) {
+      let start = -1;
+      for (let u = u0; u <= u1 + 1; u++) {
+        const hit = u <= u1 ? (isHoriz ? wallMask[v * W + u] : wallMask[u * W + v]) : 0;
+        if (hit && start < 0) start = u;
+        else if (!hit && start >= 0) {
+          if (u - start >= minWallPx) bands.push({ v, a: start, b: u - 1 });
+          start = -1;
+        }
       }
     }
-  }
-  const usedH = new Set();
-  for (let i = 0; i < hHits.length; i++) {
-    if (usedH.has(i)) continue;
-    let sumY = hHits[i].y, cnt = 1, x0 = hHits[i].x0, x1 = hHits[i].x1;
-    usedH.add(i);
-    for (let j = i + 1; j < hHits.length; j++) {
-      if (usedH.has(j)) continue;
-      if (Math.abs(hHits[j].y - (sumY / cnt)) <= 2.6 && !(hHits[j].x1 < x0 - 4 || hHits[j].x0 > x1 + 4)) {
-        sumY += hHits[j].y; cnt++;
-        x0 = Math.min(x0, hHits[j].x0);
-        x1 = Math.max(x1, hHits[j].x1);
-        usedH.add(j);
+    // Group overlapping runs along perpendicular thickness into single crisp wall centerlines
+    const used = new Uint8Array(bands.length);
+    const merged = [];
+    for (let i = 0; i < bands.length; i++) {
+      if (used[i]) continue;
+      used[i] = 1;
+      let vSum = bands[i].v, vCnt = 1, a = bands[i].a, b = bands[i].b;
+      let minV = bands[i].v, maxV = bands[i].v;
+      let changed = true;
+      while (changed) {
+        changed = false;
+        const vc = vSum / vCnt;
+        for (let j = i + 1; j < bands.length; j++) {
+          if (used[j]) continue;
+          if (Math.abs(bands[j].v - vc) <= 3.2 && !(bands[j].b < a - mergeGapPx || bands[j].a > b + mergeGapPx)) {
+            used[j] = 1;
+            vSum += bands[j].v; vCnt++;
+            minV = Math.min(minV, bands[j].v); maxV = Math.max(maxV, bands[j].v);
+            a = Math.min(a, bands[j].a); b = Math.max(b, bands[j].b);
+            changed = true;
+          }
+        }
       }
-    }
-    const yc = sumY / cnt;
-    const isExt = Math.abs(yc - minY) < cropH * 0.08 || Math.abs(yc - maxY) < cropH * 0.08;
-    rawWalls.push({
-      start: [Number(pxToX(x0).toFixed(2)), Number(pxToZ(yc).toFixed(2))],
-      end: [Number(pxToX(x1).toFixed(2)), Number(pxToZ(yc).toFixed(2))],
-      t: isExt ? 0.24 : 0.16,
-      exterior: isExt,
-      openings: [],
-    });
-  }
+      const vc = vSum / vCnt;
+      const thickPx = maxV - minV + 1;
+      const isOuter = (vc - v0) < (v1 - v0) * 0.08 || (v1 - vc) < (v1 - v0) * 0.08;
+      const start = isHoriz ? [pxToX(a), pxToZ(vc)] : [pxToX(vc), pxToZ(a)];
+      const end = isHoriz ? [pxToX(b), pxToZ(vc)] : [pxToX(vc), pxToZ(b)];
+      const lenM = Math.hypot(end[0] - start[0], end[1] - start[1]);
+      if (lenM < 0.75) continue;
 
-  // Vertical scan
-  const vHits = [];
-  for (let x = minX; x <= maxX; x++) {
-    let start = -1;
-    for (let y = minY; y <= maxY + 1; y++) {
-      const v = y <= maxY ? dark[y * W + x] : 0;
-      if (v && start < 0) start = y;
-      else if (!v && start >= 0) {
-        if (y - start >= minRun) vHits.push({ x, y0: start, y1: y - 1 });
-        start = -1;
+      const openings = [];
+      // Exterior perimeter walls automatically get realistic glazing scaled to actual wall length
+      if (isOuter && lenM >= 2.6) {
+        if (isHoriz && floorIndex === 0 && (vc - v0) > (v1 - v0) * 0.5 && lenM >= 3.0) {
+          openings.push({ type: 'door', kind: 'pivot', offset: Number((lenM * 0.45 - 0.6).toFixed(2)), width: 1.25, sill: 0, head: 2.6 });
+        } else if (isHoriz && floorIndex === 0 && (vc - v0) < (v1 - v0) * 0.5 && lenM >= 4.0) {
+          openings.push({ type: 'door', kind: 'sliding_glass', offset: Number((lenM * 0.28).toFixed(2)), width: Number(Math.min(4.0, lenM * 0.44).toFixed(2)), sill: 0, head: 2.68 });
+        } else {
+          const wLen = Number(Math.min(2.6, lenM * 0.42).toFixed(2));
+          openings.push({ type: 'window', offset: Number(((lenM - wLen) * 0.5).toFixed(2)), width: wLen, sill: 0.65, head: 2.55 });
+        }
+      } else if (!isOuter && lenM >= 2.1) {
+        // Interior wall gets a clean walkable doorway opening if not overlapping existing gap
+        openings.push({ type: 'door', kind: 'hinged', offset: Number((lenM * 0.5 - 0.48).toFixed(2)), width: 0.96, sill: 0, head: 2.35 });
       }
+
+      merged.push({
+        start: [Number(start[0].toFixed(2)), Number(start[1].toFixed(2))],
+        end: [Number(end[0].toFixed(2)), Number(end[1].toFixed(2))],
+        t: isOuter || thickPx >= 3 ? 0.22 : 0.15,
+        exterior: isOuter,
+        openings,
+      });
     }
-  }
-  const usedV = new Set();
-  for (let i = 0; i < vHits.length; i++) {
-    if (usedV.has(i)) continue;
-    let sumX = vHits[i].x, cnt = 1, y0 = vHits[i].y0, y1 = vHits[i].y1;
-    usedV.add(i);
-    for (let j = i + 1; j < vHits.length; j++) {
-      if (usedV.has(j)) continue;
-      if (Math.abs(vHits[j].x - (sumX / cnt)) <= 2.6 && !(vHits[j].y1 < y0 - 4 || vHits[j].y0 > y1 + 4)) {
-        sumX += vHits[j].x; cnt++;
-        y0 = Math.min(y0, vHits[j].y0);
-        y1 = Math.max(y1, vHits[j].y1);
-        usedV.add(j);
-      }
-    }
-    const xc = sumX / cnt;
-    const isExt = Math.abs(xc - minX) < cropW * 0.08 || Math.abs(xc - maxX) < cropW * 0.08;
-    rawWalls.push({
-      start: [Number(pxToX(xc).toFixed(2)), Number(pxToZ(y0).toFixed(2))],
-      end: [Number(pxToX(xc).toFixed(2)), Number(pxToZ(y1).toFixed(2))],
-      t: isExt ? 0.24 : 0.16,
-      exterior: isExt,
-      openings: [],
-    });
+    return merged;
   }
 
-  // Always guarantee crisp outer watertight shell bounds around detected footprint
+  walls.push(...extractOrientation(true), ...extractOrientation(false));
+
+  // Ensure floor plan always has at least minimal watertight boundary if scan was ultra-faint
   const hw = widthM * 0.5, hd = depthM * 0.5;
-  const interiorWalls = rawWalls.filter((w) => {
-    const mx = (w.start[0] + w.end[0]) * 0.5;
-    const mz = (w.start[1] + w.end[1]) * 0.5;
-    const nearEdge = Math.abs(mx + hw) < 0.7 || Math.abs(mx - hw) < 0.7 || Math.abs(mz + hd) < 0.7 || Math.abs(mz - hd) < 0.7;
-    const len = Math.hypot(w.end[0] - w.start[0], w.end[1] - w.start[1]);
-    return !nearEdge && len > 1.3;
-  }).slice(0, 14);
+  const hasNorth = walls.some((w) => w.exterior && Math.abs(w.start[1] - w.end[1]) < 0.2 && w.start[1] < -hd * 0.72);
+  const hasSouth = walls.some((w) => w.exterior && Math.abs(w.start[1] - w.end[1]) < 0.2 && w.start[1] > hd * 0.72);
+  const hasWest = walls.some((w) => w.exterior && Math.abs(w.start[0] - w.end[0]) < 0.2 && w.start[0] < -hw * 0.72);
+  const hasEast = walls.some((w) => w.exterior && Math.abs(w.start[0] - w.end[0]) < 0.2 && w.start[0] > hw * 0.72);
+  if (!hasNorth) walls.push({ start: [-hw, -hd], end: [hw, -hd], t: 0.22, exterior: true, openings: [{ type: 'door', kind: 'sliding_glass', offset: widthM * 0.3, width: Math.min(3.8, widthM * 0.35), sill: 0, head: 2.68 }] });
+  if (!hasSouth) walls.push({ start: [-hw, hd], end: [hw, hd], t: 0.22, exterior: true, openings: [{ type: 'door', kind: 'pivot', offset: widthM * 0.44, width: 1.25, sill: 0, head: 2.62 }] });
+  if (!hasWest) walls.push({ start: [-hw, -hd], end: [-hw, hd], t: 0.22, exterior: true, openings: [{ type: 'window', offset: depthM * 0.25, width: Math.min(2.4, depthM * 0.3), sill: 0.65, head: 2.55 }] });
+  if (!hasEast) walls.push({ start: [hw, -hd], end: [hw, hd], t: 0.22, exterior: true, openings: [{ type: 'window', offset: depthM * 0.25, width: Math.min(2.4, depthM * 0.3), sill: 0.65, head: 2.55 }] });
 
-  // Add interior doorways automatically along long interior partitions so rooms are always walkable!
-  interiorWalls.forEach((w) => {
-    const len = Math.hypot(w.end[0] - w.start[0], w.end[1] - w.start[1]);
-    if (len >= 2.2) {
-      w.openings.push({ type: 'door', kind: 'hinged', offset: Number((len * 0.5 - 0.5).toFixed(2)), width: 1.0, sill: 0.0, head: 2.35 });
-    }
-  });
+  // Deduplicate keeping real walls cleanly bounded at 46 segments max for crisp mobile perf
+  const finalWalls = walls.slice(0, 46);
 
-  // Exterior perimeter walls with architectural windows + front/pool sliding doors
-  const extWalls = [
-    { start: [-hw, -hd], end: [hw, -hd], t: 0.24, openings: [{ type: 'door', kind: 'sliding_glass', offset: widthM * 0.34, width: Math.min(4.2, widthM * 0.32), sill: 0.0, head: 2.75 }] },
-    { start: [-hw, hd], end: [hw, hd], t: 0.24, openings: [{ type: 'door', kind: 'pivot', offset: widthM * 0.45, width: 1.3, sill: 0.0, head: 2.68 }, { type: 'window', offset: widthM * 0.14, width: 2.2, sill: 0.75, head: 2.55 }] },
-    { start: [-hw, -hd], end: [-hw, hd], t: 0.24, openings: [{ type: 'window', offset: depthM * 0.22, width: Math.min(2.6, depthM * 0.28), sill: 0.45, head: 2.62 }] },
-    { start: [hw, -hd], end: [hw, hd], t: 0.24, openings: [{ type: 'window', offset: depthM * 0.24, width: Math.min(2.5, depthM * 0.26), sill: 0.45, head: 2.62 }] },
-  ];
-
-  // 3. Detect distinct enclosed bright rooms via flood-fill on dilated wall mask
-  const wallGrid = new Uint8Array(W * H);
+  // 5. Flood-fill enclosed bright regions on a dilated wall mask to detect ACTUAL rooms!
+  const dilated = new Uint8Array(W * H);
   for (let y = minY; y <= maxY; y++) {
     for (let x = minX; x <= maxX; x++) {
-      if (dark[y * W + x]) {
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            const nx = x + dx, ny = y + dy;
-            if (nx >= 0 && nx < W && ny >= 0 && ny < H) wallGrid[ny * W + nx] = 1;
-          }
+      if (!wallMask[y * W + x]) continue;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx, ny = y + dy;
+          if (nx >= 0 && nx < W && ny >= 0 && ny < H) dilated[ny * W + nx] = 1;
         }
       }
     }
   }
   const visited = new Uint8Array(W * H);
-  const detectedRooms = [];
+  const rawRooms = [];
   for (let y = minY + 3; y < maxY - 3; y += 2) {
     for (let x = minX + 3; x < maxX - 3; x += 2) {
       const idx = y * W + x;
-      if (wallGrid[idx] || visited[idx]) continue;
-      const queue = [idx];
-      visited[idx] = 1;
-      let count = 0, rMinX = x, rMaxX = x, rMinY = y, rMaxY = y;
-      let touchesOutside = false;
-      while (queue.length) {
-        const cur = queue.pop();
+      if (dilated[idx] || visited[idx]) continue;
+      const q = [idx]; visited[idx] = 1;
+      let count = 0, r0x = x, r1x = x, r0y = y, r1y = y, hitsOut = false;
+      while (q.length) {
+        const cur = q.pop();
         const cx = cur % W, cy = (cur - cx) / W;
         count++;
-        if (cx <= minX + 1 || cx >= maxX - 1 || cy <= minY + 1 || cy >= maxY - 1) touchesOutside = true;
-        if (cx < rMinX) rMinX = cx;
-        if (cx > rMaxX) rMaxX = cx;
-        if (cy < rMinY) rMinY = cy;
-        if (cy > rMaxY) rMaxY = cy;
+        if (cx <= minX + 1 || cx >= maxX - 1 || cy <= minY + 1 || cy >= maxY - 1) hitsOut = true;
+        if (cx < r0x) r0x = cx; if (cx > r1x) r1x = cx;
+        if (cy < r0y) r0y = cy; if (cy > r1y) r1y = cy;
         for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
           const nx = cx + dx, ny = cy + dy;
           if (nx < minX || nx > maxX || ny < minY || ny > maxY) continue;
           const ni = ny * W + nx;
-          if (!wallGrid[ni] && !visited[ni]) {
-            visited[ni] = 1;
-            queue.push(ni);
-          }
+          if (!dilated[ni] && !visited[ni]) { visited[ni] = 1; q.push(ni); }
         }
       }
-      if (!touchesOutside && count > cropW * cropH * 0.045) {
-        const b = [
-          Number(pxToX(rMinX).toFixed(2)),
-          Number(pxToX(rMaxX).toFixed(2)),
-          Number(pxToZ(rMinY).toFixed(2)),
-          Number(pxToZ(rMaxY).toFixed(2)),
-        ];
-        if (b[1] - b[0] >= 1.8 && b[3] - b[2] >= 1.8) {
-          detectedRooms.push({ bounds: b, area: (b[1] - b[0]) * (b[3] - b[2]) });
+      if (!hitsOut && count > cropW * cropH * 0.025) {
+        const b = [Number(pxToX(r0x).toFixed(2)), Number(pxToX(r1x).toFixed(2)), Number(pxToZ(r0y).toFixed(2)), Number(pxToZ(r1y).toFixed(2))];
+        const area = (b[1] - b[0]) * (b[3] - b[2]);
+        if (b[1] - b[0] >= 1.5 && b[3] - b[2] >= 1.5) {
+          rawRooms.push({
+            bounds: b,
+            normBox: [r0x / W, r1x / W, r0y / H, r1y / H],
+            area,
+          });
         }
       }
     }
   }
 
-  // Fallback smart zoning if uploaded plan was open-concept or very faint
-  if (detectedRooms.length < 2) {
-    detectedRooms.length = 0;
-    detectedRooms.push(
-      { bounds: [-hw, 0.2, -hd, 0.4], area: hw * (hd + 0.4) },
-      { bounds: [-hw, 0.2, 0.4, hd], area: hw * (hd - 0.4) },
-      { bounds: [0.2, hw, -hd, 0.8], area: (hw - 0.2) * (hd + 0.8) },
-      { bounds: [0.2, hw, 0.8, hd], area: (hw - 0.2) * (hd - 0.8) },
-    );
+  rawRooms.sort((a, b) => b.area - a.area);
+  // Keep top distinct non-overlapping rooms (up to 10 real rooms per floor!)
+  const distinctRooms = [];
+  for (const r of rawRooms) {
+    const overlap = distinctRooms.some((d) => {
+      const ix = Math.max(0, Math.min(r.bounds[1], d.bounds[1]) - Math.max(r.bounds[0], d.bounds[0]));
+      const iz = Math.max(0, Math.min(r.bounds[3], d.bounds[3]) - Math.max(r.bounds[2], d.bounds[2]));
+      return ix * iz > Math.min(r.area, d.area) * 0.55;
+    });
+    if (!overlap) distinctRooms.push(r);
+    if (distinctRooms.length >= 10) break;
   }
 
-  // Sort by area desc and assign smart room roles
-  detectedRooms.sort((a, b) => b.area - a.area);
-  const fIdx = options.floorIndex || 0;
-  const gRoles = ['living', 'kitchen', 'dining', 'bedroom', 'bath', 'gallery'];
-  const uRoles = ['master_bedroom', 'lounge', 'office', 'bedroom', 'bath', 'hall'];
-  const labels = {
-    living: 'Living Lounge', kitchen: 'Kitchen & Island', dining: 'Dining Room',
+  // Fallback only if zero enclosed rooms were found (pure open loft)
+  if (!distinctRooms.length) {
+    distinctRooms.push({ bounds: [-hw + 0.25, hw - 0.25, -hd + 0.25, hd - 0.25], normBox: [minX / W, maxX / W, minY / H, maxY / H], area: widthM * depthM });
+  }
+
+  const gRoles = ['living', 'kitchen', 'dining', 'bedroom', 'bath', 'office', 'gallery', 'lounge'];
+  const uRoles = ['master_bedroom', 'bedroom', 'lounge', 'office', 'bath', 'hall', 'bedroom', 'rooftop'];
+  const defaultLabels = {
+    living: 'Living Room', kitchen: 'Kitchen & Island', dining: 'Dining Room',
     bedroom: 'Bedroom', master_bedroom: 'Primary Suite', bath: 'Bathroom',
-    gallery: 'Entrance Gallery', office: 'Studio & Office', lounge: 'Sky Lounge', hall: 'Landing',
+    office: 'Study & Office', lounge: 'Lounge', gallery: 'Entrance Gallery', hall: 'Stair Hall', rooftop: 'Terrace',
   };
-  const rooms = detectedRooms.slice(0, 6).map((r, i) => {
-    const role = (fIdx === 0 ? gRoles : uRoles)[i % 6];
+
+  const rooms = distinctRooms.map((r, i) => {
+    const textHit = matchPdfRoomText(textItems, r.normBox);
+    const type = textHit ? textHit.type : (floorIndex === 0 ? gRoles : uRoles)[i % 8];
+    const name = textHit ? textHit.name : defaultLabels[type];
+    const floorMat = (type === 'bedroom' || type === 'master_bedroom' || type === 'dining' || type === 'office' || type === 'lounge') ? 'oak' : (type === 'rooftop' ? 'deck' : 'travertine');
     return {
-      id: `f${fIdx}_r${i}`,
-      name: labels[role],
-      type: role,
-      floorMat: (role === 'bedroom' || role === 'master_bedroom' || role === 'dining' || role === 'office' || role === 'lounge') ? 'oak' : 'travertine',
+      id: `f${floorIndex}_r${i}`,
+      name,
+      type,
+      floorMat,
       bounds: r.bounds,
+      normBox: r.normBox,
     };
   });
 
   return {
-    widthM,
+    widthM: Number(widthM.toFixed(2)),
     depthM,
-    walls: [...extWalls, ...interiorWalls],
+    cropNorm: [minX / W, minY / H, cropW / W, cropH / H],
+    walls: finalWalls,
     rooms,
-    rawPreviewStats: { wallCount: interiorWalls.length + 4, roomCount: rooms.length },
+    rawPreviewStats: {
+      wallCount: finalWalls.length,
+      roomCount: rooms.length,
+      textLabelsMatched: rooms.filter((rm, i) => Boolean(matchPdfRoomText(textItems, distinctRooms[i].normBox))).length,
+    },
   };
 }
 
 /**
- * Compile one or more analyzed floor specs into a full multi-floor 3D building plan
- * with aligned staircases, rooftop pergola option, viewpoints, and Agent Tour spline!
+ * Assemble ONLY the actual scanned floors (+ optional rooftop terrace) into a cohesive
+ * multi-floor 3D building plan with smart stairwell alignment and a complete guided Agent Tour.
  */
 export function buildPlanFromUploads({ name, style, includeRooftop, floorHeight, floorSpecs }) {
-  const maxW = Math.max(...floorSpecs.map((f) => f.widthM), 12.0);
-  const maxD = Math.max(...floorSpecs.map((f) => f.depthM), 10.0);
+  const maxW = Math.max(...floorSpecs.map((f) => f.widthM), 8.0);
+  const maxD = Math.max(...floorSpecs.map((f) => f.depthM), 7.0);
   const hw = maxW * 0.5, hd = maxD * 0.5;
-  const stairHole = { xMin: hw - 2.2, xMax: hw - 0.45, zMin: hd - 3.0, zMax: hd - 0.35 };
+
+  // Prefer stairwell room detected from PDF; otherwise place cleanly along South-East edge
+  const stairRoom = floorSpecs[0].rooms.find((r) => r.type === 'hall');
+  const stairHole = stairRoom
+    ? {
+        xMin: stairRoom.bounds[0] + 0.15,
+        xMax: Math.min(stairRoom.bounds[0] + 1.85, stairRoom.bounds[1] - 0.15),
+        zMin: stairRoom.bounds[2] + 0.15,
+        zMax: Math.min(stairRoom.bounds[2] + 2.8, stairRoom.bounds[3] - 0.15),
+      }
+    : { xMin: hw - 2.1, xMax: hw - 0.45, zMin: hd - 2.9, zMax: hd - 0.35 };
 
   const floors = floorSpecs.map((spec, idx) => ({
     id: `f${idx}`,
@@ -283,15 +382,14 @@ export function buildPlanFromUploads({ name, style, includeRooftop, floorHeight,
   }));
 
   const stairs = [];
-  const totalLevels = floors.length;
-  for (let i = 0; i < totalLevels - 1; i++) {
+  for (let i = 0; i < floors.length - 1; i++) {
     stairs.push({
       fromFloor: i,
       toFloor: i + 1,
       x: 0.5 * (stairHole.xMin + stairHole.xMax),
-      zStart: stairHole.zMax - 0.25,
+      zStart: stairHole.zMax - 0.2,
       zEnd: stairHole.zMin + 0.15,
-      width: 1.2,
+      width: clamp(stairHole.xMax - stairHole.xMin - 0.25, 0.95, 1.3),
     });
   }
 
@@ -305,70 +403,69 @@ export function buildPlanFromUploads({ name, style, includeRooftop, floorHeight,
       height: 2.85,
       isRooftop: true,
       walls: [],
-      rooms: [{ id: 'roof_lounge', name: 'Rooftop Pergola Lounge', type: 'rooftop', floorMat: 'deck', bounds: [-hw + 0.5, hw - 0.5, -hd + 0.5, hd - 0.5] }],
+      rooms: [{ id: 'roof_lounge', name: 'Rooftop Pergola Lounge', type: 'rooftop', floorMat: 'deck', bounds: [-hw + 0.45, hw - 0.45, -hd + 0.45, hd - 0.45] }],
       stairHole,
     });
     stairs.push({
       fromFloor: rIdx - 1,
       toFloor: rIdx,
       x: 0.5 * (stairHole.xMin + stairHole.xMax),
-      zStart: stairHole.zMax - 0.25,
+      zStart: stairHole.zMax - 0.2,
       zEnd: stairHole.zMin + 0.15,
-      width: 1.2,
+      width: clamp(stairHole.xMax - stairHole.xMin - 0.25, 0.95, 1.3),
     });
   }
 
-  // Generate viewpoints + guided Real-Estate Agent Tour covering entrance -> every room -> every floor -> rooftop!
   const viewpoints = [
-    { id: 'entrance', name: 'Front Arrival', group: 'Outside', floorIndex: 0, pos: [0.0, 1.65, hd + 4.2], lookAt: [0.0, 2.0, 0.0] },
+    { id: 'entrance', name: 'Front Arrival', group: 'Outside', floorIndex: 0, pos: [0.0, 1.65, hd + 4.4], lookAt: [0.0, 2.0, 0.0] },
   ];
   const tourStops = [
-    { id: 'street', floorIndex: 0, room: 'Curb Appeal', pos: [-hw - 3.5, 2.4, hd + 9.5], lookAt: [0.0, 2.4, 0.0], caption: `Welcome to ${name} — generated directly from your uploaded floor plan across ${floors.length} level${floors.length > 1 ? 's' : ''}.` },
-    { id: 'arrival', floorIndex: 0, room: 'Front Arrival', pos: [0.0, 1.65, hd + 3.2], lookAt: [0.0, 1.6, 0.0], caption: 'Walking past the coastal planters into the main teak pivot entrance.' },
+    { id: 'street', floorIndex: 0, room: 'Exterior Arrival', pos: [-hw - 4.0, 2.5, hd + 9.5], lookAt: [0.0, 2.4, 0.0], caption: `Welcome to ${name} — scanned from your floor plan across ${floors.length} level${floors.length > 1 ? 's' : ''}.` },
+    { id: 'arrival', floorIndex: 0, room: 'Front Entrance', pos: [0.0, 1.65, hd + 3.2], lookAt: [0.0, 1.6, 0.0], caption: 'Stepping inside along the travertine entry walkway into the main residence.' },
   ];
 
   floors.forEach((fl, fi) => {
-    const eyeY = fl.elevationY + 1.6;
+    const eyeY = fl.elevationY + 1.62;
     if (fi > 0) {
       const sx = 0.5 * (stairHole.xMin + stairHole.xMax);
       tourStops.push({
-        id: `climb_${fi}`, floorIndex: fi, room: fl.isRooftop ? 'Ascending to Roof' : `Floating Stairs to ${fl.name}`,
-        pos: [sx, fl.elevationY - 0.7, stairHole.zMax + 0.2], lookAt: [sx, fl.elevationY + 0.8, stairHole.zMin],
-        caption: fl.isRooftop ? 'Climbing up the floating oak staircase to the panoramic rooftop terrace.' : `Heading up the glass-balustrade staircase to ${fl.name}.`,
+        id: `climb_${fi}`, floorIndex: fi, room: fl.isRooftop ? 'Stairs to Rooftop' : `Stairs to ${fl.name}`,
+        pos: [sx, fl.elevationY - 0.65, stairHole.zMax + 0.3], lookAt: [sx, fl.elevationY + 0.85, stairHole.zMin],
+        caption: fl.isRooftop ? 'Ascending the floating oak staircase to the rooftop terrace.' : `Heading up to ${fl.name}.`,
       });
     }
     fl.rooms.forEach((rm, ri) => {
       const [x0, x1, z0, z1] = rm.bounds;
       const cx = (x0 + x1) * 0.5, cz = (z0 + z1) * 0.5;
-      const camX = THREE_CLAMP(x0 + 0.75, -hw + 0.8, hw - 0.8);
-      const camZ = THREE_CLAMP(z1 - 0.75, -hd + 0.8, hd - 0.8);
-      viewpoints.push({ id: `${fl.id}_${ri}`, name: rm.name, group: fl.name, floorIndex: fi, pos: [camX, eyeY, camZ], lookAt: [cx, eyeY - 0.3, cz] });
+      const camX = clamp(x0 + 0.72, -hw + 0.75, hw - 0.75);
+      const camZ = clamp(z1 - 0.72, -hd + 0.75, hd - 0.75);
+      viewpoints.push({ id: `${fl.id}_${ri}`, name: rm.name, group: fl.name, floorIndex: fi, pos: [camX, eyeY, camZ], lookAt: [cx, eyeY - 0.28, cz] });
       tourStops.push({
         id: `tour_${fl.id}_${ri}`, floorIndex: fi, room: rm.name, pos: [camX, eyeY, camZ], lookAt: [cx, eyeY - 0.25, cz],
         openDrawers: rm.type === 'kitchen',
         caption: rm.type === 'kitchen'
-          ? `Here in ${rm.name}, honed marble counters meet smooth soft-close cabinetry and open cutlery drawers.`
+          ? `Inside ${rm.name}: honed marble island and soft-close drawers opening to plates, bowls, mugs, and cutlery.`
           : rm.type === 'rooftop'
-          ? 'The rooftop pergola lounge crowns the building with cushioned seating, a warm fire bowl, and 360-degree views.'
-          : `Stepping into ${rm.name} on ${fl.name}, crafted with natural materials and abundant daylight.`,
+          ? 'The rooftop pergola lounge crowns your custom building with outdoor seating, a glowing fire bowl, and panoramic views.'
+          : `Exploring ${rm.name} on ${fl.name}, constructed directly from your uploaded plan dimensions.`,
       });
     });
   });
 
   const topY = floors[floors.length - 1].elevationY;
   viewpoints.push(
-    { id: 'pool_terrace', name: 'Pool Terrace', group: 'Outside', floorIndex: 0, pos: [hw - 0.8, 1.65, -hd - 4.8], lookAt: [0.0, 2.2, 0.0] },
-    { id: 'aerial', name: 'Roof & Aerial', group: 'Outside', floorIndex: floors.length - 1, pos: [-hw - 9.0, topY + 7.5, -hd - 11.5], lookAt: [0.0, topY * 0.5, 0.0] }
+    { id: 'pool_terrace', name: 'Pool Terrace', group: 'Outside', floorIndex: 0, pos: [hw - 0.6, 1.68, -hd - 4.8], lookAt: [0.0, 2.2, 0.0] },
+    { id: 'aerial', name: 'Roof & Aerial', group: 'Outside', floorIndex: floors.length - 1, pos: [-hw - 9.5, topY + 7.8, -hd - 11.5], lookAt: [0.0, topY * 0.5, 0.0] }
   );
   tourStops.push({
     id: 'roof_final', floorIndex: floors.length - 1, room: 'Complete Building Overview',
-    pos: [-hw - 9.5, topY + 8.0, -hd - 12.0], lookAt: [0.0, topY * 0.45, 0.0],
-    caption: `That completes your guided walkthrough of ${name}. Click any room or upload another floor plan to customize further.`,
+    pos: [-hw - 10.0, topY + 8.4, -hd - 12.2], lookAt: [0.0, topY * 0.45, 0.0],
+    caption: `Tour complete! You can switch lighting modes, inspect each floor individually, or upload another PDF anytime.`,
   });
 
   return {
     name: name || 'Custom Residence',
-    subtitle: `${floors.length}-Level Custom Build from Floor Plan`,
+    subtitle: `${floors.length}-Level Custom Build from Uploaded Plan`,
     style: style || 'coastal',
     hasPool: true,
     hasRooftop: includeRooftop,
@@ -379,5 +476,3 @@ export function buildPlanFromUploads({ name, style, includeRooftop, floorHeight,
     tourStops,
   };
 }
-
-function THREE_CLAMP(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }

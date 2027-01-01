@@ -137,6 +137,7 @@ export function buildCompleteResidence(rootGroup, tex, plan) {
   const nightWindowMats = [];
   const streetLampMats = [];
   const floorGroups = [];
+  const stairGroups = [];
   const roofObjects = [];
   const solidColliders = []; // { floorIndex, xMin, xMax, zMin, zMax }
 
@@ -557,12 +558,13 @@ export function buildCompleteResidence(rootGroup, tex, plan) {
     sg.add(glSide);
 
     rootGroup.add(sg);
+    stairGroups.push(sg);
   });
 
   // ── Exterior Coastal Terrace, Infinity Pool, Curved Street & 360° Horizon ──
   buildExterior(rootGroup, tex, plan, mats, waterUniforms, nightWindowMats, streetLampMats);
 
-  return { interactables, emissiveFixtures, waterUniforms, nightWindowMats, streetLampMats, floorGroups, roofObjects, solidColliders };
+  return { interactables, emissiveFixtures, waterUniforms, nightWindowMats, streetLampMats, floorGroups, stairGroups, roofObjects, solidColliders };
 }
 
 function furnishRoom(parent, rm, y0, ceilingH, mats, tex, interactables, emissiveFixtures, solidColliders, floorIndex) {
