@@ -309,10 +309,28 @@ export async function analyzeFloorSource(sourceCanvas, options = {}) {
     return merged;
   }
 
-  const allWalls = [...extractOrientation(true), ...extractOrientation(false)]
-    .sort((a, b) => Math.hypot(b.end[0] - b.start[0], b.end[1] - b.start[1]) - Math.hypot(a.end[0] - a.start[0], a.end[1] - a.start[1]));
+  // Include TRUE angled / diagonal walls from CAD `WALL` & `boundry wall` layers (no axis-aligned forcing!)
+  const angledWalls = [];
+  if (isCad && cadData.angledWallSegs?.length) {
+    for (const s of cadData.angledWallSegs) {
+      const st = [Number(nxToX(s[0]).toFixed(2)), Number(nyToZ(s[1]).toFixed(2))];
+      const en = [Number(nxToX(s[2]).toFixed(2)), Number(nyToZ(s[3]).toFixed(2))];
+      if (Math.hypot(en[0] - st[0], en[1] - st[1]) < 0.7) continue;
+      // Skip near-duplicate parallel inner face of the same 0.22m angled wall
+      const dup = angledWalls.some((aw) => {
+        const mx0 = 0.5 * (aw.start[0] + aw.end[0]), mz0 = 0.5 * (aw.start[1] + aw.end[1]);
+        const mx1 = 0.5 * (st[0] + en[0]), mz1 = 0.5 * (st[1] + en[1]);
+        return Math.hypot(mx1 - mx0, mz1 - mz0) < 0.65 && Math.abs(aw.end[1] - aw.start[1]) < 1.5;
+      });
+      if (!dup) angledWalls.push({ start: st, end: en, t: 0.22, exterior: true, angled: true, openings: [] });
+    }
+  }
 
-  const finalWalls = allWalls.slice(0, 240);
+  const allWalls = [...angledWalls, ...extractOrientation(true), ...extractOrientation(false)]
+    .sort((a, b) => (b.angled ? 1 : 0) - (a.angled ? 1 : 0)
+      || Math.hypot(b.end[0] - b.start[0], b.end[1] - b.start[1]) - Math.hypot(a.end[0] - a.start[0], a.end[1] - a.start[1]));
+
+  const finalWalls = allWalls.slice(0, 260);
 
   if (!isCad && finalWalls.length < 4) {
     finalWalls.push(
@@ -323,36 +341,55 @@ export async function analyzeFloorSource(sourceCanvas, options = {}) {
     );
   }
 
-  // 5. Flood-fill real enclosed interior spaces using collinear doorway-gap sealing!
-  const closed = new Uint8Array(W * H);
-  const rad = isCad ? 1 : 1;
-  for (let y = minY; y <= maxY; y++) {
-    for (let x = minX; x <= maxX; x++) {
-      if (!wallMask[y * W + x]) continue;
-      for (let dy = -rad; dy <= rad; dy++) {
-        for (let dx = -rad; dx <= rad; dx++) {
-          const nx = x + dx, ny = y + dy;
-          if (nx >= 0 && nx < W && ny >= 0 && ny < H) closed[ny * W + nx] = 1;
-        }
+  // 5. Flood-fill real enclosed interior spaces on a PADDED grid so rooms touching East/North edges never falsely leak!
+  const PAD = 6;
+  const PW = W + PAD * 2, PH = H + PAD * 2;
+  const closed = new Uint8Array(PW * PH);
+  const markPt = (gx, gy, r = 0) => {
+    const px = gx + PAD, py = gy + PAD;
+    for (let dy = -r; dy <= r; dy++) {
+      const yy = py + dy; if (yy < 0 || yy >= PH) continue;
+      for (let dx = -r; dx <= r; dx++) {
+        const xx = px + dx; if (xx >= 0 && xx < PW) closed[yy * PW + xx] = 1;
       }
     }
-  }
-  // Seal real window segments (WIN layer) & close collinear doorway openings up to ~1.45m (<= 16px)
-  if (isCad && cadData.windowBoxes?.length) {
-    for (const wb of cadData.windowBoxes) {
-      const wx0 = Math.max(0, Math.floor(wb[0] * W) - 1), wx1 = Math.min(W - 1, Math.ceil(wb[2] * W) + 1);
-      const wy0 = Math.max(0, Math.floor(wb[1] * H) - 1), wy1 = Math.min(H - 1, Math.ceil(wb[3] * H) + 1);
-      for (let y = wy0; y <= wy1; y++) for (let x = wx0; x <= wx1; x++) closed[y * W + x] = 1;
+  };
+  const drawSegOnClosed = (x0, y0, x1, y1, r = 1) => {
+    const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0)));
+    for (let s = 0; s <= steps; s++) {
+      markPt(Math.round(x0 + ((x1 - x0) * s) / steps), Math.round(y0 + ((y1 - y0) * s) / steps), r);
+    }
+  };
+
+  for (let y = minY; y <= maxY; y++) {
+    for (let x = minX; x <= maxX; x++) {
+      if (wallMask[y * W + x]) markPt(x, y, 1);
     }
   }
-  // Bridge collinear doorway gaps along rows & columns ONLY where thick wall pixels sit on both sides!
+  // Directly rasterize real CAD walls, slanted boundary walls, brick hatch, windows & RCC columns onto `closed`!
+  if (isCad) {
+    for (const p of [...(cadData.wallPaths || []), ...(cadData.boundaryPaths || [])]) {
+      for (const s of p.segs) drawSegOnClosed(s[0] * W, s[1] * H, s[2] * W, s[3] * H, 1);
+    }
+    for (const wb of (cadData.windowBoxes || [])) {
+      const wx0 = Math.floor(wb[0] * W) - 1, wx1 = Math.ceil(wb[2] * W) + 1;
+      const wy0 = Math.floor(wb[1] * H) - 1, wy1 = Math.ceil(wb[3] * H) + 1;
+      for (let y = wy0; y <= wy1; y++) for (let x = wx0; x <= wx1; x++) markPt(x, y, 0);
+    }
+    for (const cb of (cadData.columnBoxes || [])) {
+      const cx0 = Math.floor(cb[0] * W), cx1 = Math.ceil(cb[2] * W);
+      const cy0 = Math.floor(cb[1] * H), cy1 = Math.ceil(cb[3] * H);
+      for (let y = cy0; y <= cy1; y++) for (let x = cx0; x <= cx1; x++) markPt(x, y, 1);
+    }
+  }
+  // Bridge collinear doorway openings along rows & columns (<= ~1.45m)
   const bridgeMax = isCad ? Math.max(10, Math.round(Math.min(cropW, cropH) * 0.105)) : 10;
   for (let y = minY; y <= maxY; y++) {
     let last = -1;
     for (let x = minX; x <= maxX; x++) {
       if (wallMask[y * W + x]) {
         if (last >= 0 && x - last > 1 && x - last <= bridgeMax) {
-          for (let k = last + 1; k < x; k++) closed[y * W + k] = 1;
+          for (let k = last + 1; k < x; k++) markPt(k, y, 0);
         }
         last = x;
       }
@@ -363,59 +400,54 @@ export async function analyzeFloorSource(sourceCanvas, options = {}) {
     for (let y = minY; y <= maxY; y++) {
       if (wallMask[y * W + x]) {
         if (last >= 0 && y - last > 1 && y - last <= bridgeMax) {
-          for (let k = last + 1; k < y; k++) closed[k * W + x] = 1;
+          for (let k = last + 1; k < y; k++) markPt(x, k, 0);
         }
         last = y;
       }
     }
   }
-
-  // Also seal around structural walls & columns cleanly on the flood-fill mask only
   for (const w of finalWalls) {
-    const x0 = Math.round(xToNx(w.start[0]) * W), y0 = Math.round(zToNy(w.start[1]) * H);
-    const x1 = Math.round(xToNx(w.end[0]) * W), y1 = Math.round(zToNy(w.end[1]) * H);
-    const steps = Math.max(1, Math.abs(x1 - x0), Math.abs(y1 - y0));
-    for (let s = 0; s <= steps; s++) {
-      const px = Math.round(x0 + ((x1 - x0) * s) / steps);
-      const py = Math.round(y0 + ((y1 - y0) * s) / steps);
-      if (px >= 0 && px < W && py >= 0 && py < H) closed[py * W + px] = 1;
-    }
+    drawSegOnClosed(xToNx(w.start[0]) * W, zToNy(w.start[1]) * H, xToNx(w.end[0]) * W, zToNy(w.end[1]) * H, 1);
   }
 
-  const visited = new Uint8Array(W * H);
+  const visited = new Uint8Array(PW * PH);
   const rawRooms = [];
   const totalCropArea = cropW * cropH;
+  const gMinX = minX + PAD - 2, gMaxX = maxX + PAD + 2;
+  const gMinY = minY + PAD - 2, gMaxY = maxY + PAD + 2;
 
-  for (let y = minY + 3; y < maxY - 3; y += 2) {
-    for (let x = minX + 3; x < maxX - 3; x += 2) {
-      const idx = y * W + x;
+  for (let y = minY + 2; y <= maxY - 2; y += 2) {
+    for (let x = minX + 2; x <= maxX - 2; x += 2) {
+      const idx = (y + PAD) * PW + (x + PAD);
       if (closed[idx] || visited[idx]) continue;
       const q = [idx];
       visited[idx] = 1;
-      let count = 0, r0x = x, r1x = x, r0y = y, r1y = y, hitsOut = false;
+      let count = 0, r0x = x + PAD, r1x = x + PAD, r0y = y + PAD, r1y = y + PAD, hitsOut = false;
       while (q.length) {
         const cur = q.pop();
-        const cx = cur % W, cy = (cur - cx) / W;
+        const cx = cur % PW, cy = (cur - cx) / PW;
         count++;
-        if (cx <= minX + 1 || cx >= maxX - 1 || cy <= minY + 1 || cy >= maxY - 1) hitsOut = true;
+        // Check strictly OUTSIDE the padded plot border so rooms pressed against the East/North exterior wall stay valid!
+        if (cx <= gMinX - 2 || cx >= gMaxX + 2 || cy <= gMinY - 2 || cy >= gMaxY + 2) hitsOut = true;
         if (cx < r0x) r0x = cx; if (cx > r1x) r1x = cx;
         if (cy < r0y) r0y = cy; if (cy > r1y) r1y = cy;
         for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
           const nx = cx + dx, ny = cy + dy;
-          if (nx < minX || nx > maxX || ny < minY || ny > maxY) continue;
-          const ni = ny * W + nx;
+          if (nx < gMinX - 2 || nx > gMaxX + 2 || ny < gMinY - 2 || ny > gMaxY + 2) continue;
+          const ni = ny * PW + nx;
           if (!closed[ni] && !visited[ni]) { visited[ni] = 1; q.push(ni); }
         }
       }
-      if (!hitsOut && count > totalCropArea * 0.0045) {
-        const b = [Number(pxToX(r0x).toFixed(2)), Number(pxToX(r1x).toFixed(2)), Number(pxToZ(r0y).toFixed(2)), Number(pxToZ(r1y).toFixed(2))];
+      if (!hitsOut && count > totalCropArea * 0.004) {
+        const x0 = r0x - PAD, x1 = r1x - PAD, y0 = r0y - PAD, y1 = r1y - PAD;
+        const b = [Number(pxToX(x0).toFixed(2)), Number(pxToX(x1).toFixed(2)), Number(pxToZ(y0).toFixed(2)), Number(pxToZ(y1).toFixed(2))];
         const rw = b[1] - b[0], rd = b[3] - b[2];
         const area = rw * rd;
-        if (rw >= 0.95 && rd >= 0.95 && area < widthM * depthM * 0.52) {
+        if (rw >= 0.9 && rd >= 0.9 && area < widthM * depthM * 0.52) {
           rawRooms.push({
             bounds: b,
-            normBox: [r0x / W, r1x / W, r0y / H, r1y / H],
-            nyBox: [r0x / W, r0y / H, r1x / W, r1y / H],
+            normBox: [x0 / W, x1 / W, y0 / H, y1 / H],
+            nyBox: [x0 / W, y0 / H, x1 / W, y1 / H],
             area,
           });
         }
@@ -474,7 +506,7 @@ export async function analyzeFloorSource(sourceCanvas, options = {}) {
       const inKitchen = cadData.kitchenBoxes.some((kb) => boxesOverlap(nb, kb, 0.005));
       const inLiving = cadData.livingFurnBoxes.some((lb) => boxesOverlap(nb, lb, 0.005));
 
-      if (inStair) {
+      if (inStair && r.area < 18) {
         type = 'hall'; name = 'Staircase';
       } else if (inKitchen && r.area < 24) {
         type = 'kitchen'; name = 'Kitchen';
@@ -575,6 +607,14 @@ export async function analyzeFloorSource(sourceCanvas, options = {}) {
       }
     : { xMin: -hw, xMax: hw, zMin: -hd, zMax: hd };
 
+  // Convert true skewed 4-corner CAD plotPolygon & wallMassPolygon into metric world-space [x, z] vertices!
+  const toMetricPoly = (normPoly) => (Array.isArray(normPoly) && normPoly.length >= 3)
+    ? normPoly.map(([nx, ny]) => [Number(nxToX(nx).toFixed(2)), Number(nyToZ(ny).toFixed(2))])
+    : null;
+  const plotPolygon = isCad ? toMetricPoly(cadData.plotPolygon) : null;
+  const floorPolygon = isCad ? toMetricPoly(cadData.wallMassPolygon) : null;
+  const hasPool = Boolean(cadData?.hasPool);
+
   // Also add an interactive Driveway hotspot if parking cars exist!
   if (drivewayBand && drivewayCars.length) {
     rooms.push({
@@ -590,10 +630,13 @@ export async function analyzeFloorSource(sourceCanvas, options = {}) {
 
   return {
     isCad,
+    hasPool,
     widthM: Number(widthM.toFixed(2)),
     depthM,
     cropNorm: [minX / W, minY / H, cropW / W, cropH / H],
     wallMassBounds,
+    plotPolygon,
+    floorPolygon,
     walls: finalWalls,
     rooms,
     columns,
@@ -603,12 +646,14 @@ export async function analyzeFloorSource(sourceCanvas, options = {}) {
     previewCanvas: isCad ? cadData.cleanPreviewCanvas : null,
     rawPreviewStats: {
       isCad,
+      hasPool,
       wallCount: finalWalls.length,
       roomCount: rooms.length,
       columnCount: columns.length,
       stairCount: stairZones.length,
       carCount: drivewayCars.length,
       windowCount: isCad ? cadData.stats.windowCount : 0,
+      angledCount: isCad ? (cadData.stats.angledCount || 0) : 0,
       textLabelsMatched: rooms.filter((rm) => Boolean(matchPdfRoomText(textItems, rm.normBox))).length,
     },
   };
@@ -622,6 +667,8 @@ export function buildPlanFromUploads({ name, style, includeRooftop, floorHeight,
   const maxW = Math.max(...floorSpecs.map((f) => f.widthM), 8.0);
   const maxD = Math.max(...floorSpecs.map((f) => f.depthM), 7.5);
   const hw = maxW * 0.5, hd = maxD * 0.5;
+  const anyPool = floorSpecs.some((f) => f.hasPool === true);
+  const sharedPlotPoly = floorSpecs.find((f) => f.plotPolygon?.length >= 3)?.plotPolygon || null;
 
   // Use REAL staircase zones extracted from the PDF whenever present!
   const realStairZones = floorSpecs[0].stairZones?.length
@@ -657,6 +704,7 @@ export function buildPlanFromUploads({ name, style, includeRooftop, floorHeight,
     lounge: 'Family lounge',
     gallery: 'Entrance lobby',
     hall: 'Staircase & circulation',
+    open_to_sky: 'Open-to-sky lightwell shaft',
     rooftop: 'Terrace lounge · Parapet rail',
   };
 
@@ -669,6 +717,7 @@ export function buildPlanFromUploads({ name, style, includeRooftop, floorHeight,
     elevationY: idx * (floorHeight + 0.25),
     height: floorHeight,
     wallMassBounds: spec.wallMassBounds,
+    floorPolygon: spec.floorPolygon || sharedPlotPoly,
     walls: spec.walls,
     columns: spec.columns || [],
     drivewayBand: spec.drivewayBand || null,
@@ -703,6 +752,7 @@ export function buildPlanFromUploads({ name, style, includeRooftop, floorHeight,
       elevationY: rIdx * (floorHeight + 0.25),
       height: 2.85,
       isRooftop: true,
+      floorPolygon: sharedPlotPoly,
       walls: [],
       columns: [],
       rooms: [{ id: 'roof_lounge', name: 'Rooftop lounge', type: 'rooftop', floorMat: 'deck', bounds: [-hw + 0.45, hw - 0.45, -hd + 0.45, hd - 0.45] }],
@@ -751,7 +801,7 @@ export function buildPlanFromUploads({ name, style, includeRooftop, floorHeight,
             Number(clamp(z1 - Math.min(0.85, (z1 - z0) * 0.24), -hd + 0.65, hd - 0.65).toFixed(2)),
           ];
       rm.lookAt = [Number(cx.toFixed(2)), Number((eyeY - 0.22).toFixed(2)), Number(cz.toFixed(2))];
-      rm.subtitle = rm.isOutdoor
+      rm.subtitle = rm.isOutdoor && rm.type === 'garage'
         ? `${fl.drivewayCars?.length || 0} vehicles · Covered entry`
         : (roomSubtitles[rm.type] || `${fl.name} · Scanned room`);
       rm.hero = false;
@@ -797,7 +847,7 @@ export function buildPlanFromUploads({ name, style, includeRooftop, floorHeight,
       tourStops.push({
         id: `tour_${fl.id}_${ri}`, floorIndex: fi, room: rm.name, pos: rm.camPos, lookAt: rm.lookAt,
         openDrawers: rm.type === 'kitchen',
-        caption: rm.isOutdoor
+        caption: rm.isOutdoor && rm.type === 'garage'
           ? `Covered front driveway accommodating ${fl.drivewayCars?.length || 4} parked vehicles beneath the cantilevered upper floor.`
           : rm.type === 'lift'
           ? `Dedicated ${rm.name} shaft serving every floor vertically right where drawn on your PDF.`
@@ -817,13 +867,14 @@ export function buildPlanFromUploads({ name, style, includeRooftop, floorHeight,
   const hasCad = floorSpecs.some((f) => f.isCad);
   return {
     name: name || 'Custom Residence',
-    tagline: `${hasCad ? 'CAD SCAN' : 'PLAN SCAN'} · ${floors.length} LEVEL${floors.length > 1 ? 'S' : ''}`,
+    tagline: `${hasCad ? 'CAD SCAN' : 'PLAN SCAN'} · ${floors.length} LEVEL${floors.length > 1 ? 'S' : ''}${anyPool ? '' : ' · NO POOL'}`,
     subtitle: `${floors.length}-Level Custom Build from Uploaded Floor Plan`,
     siteMode: 'urban_plot', // realistic street plot instead of forced beachfront villa!
-    style: style || 'coastal',
-    hasPool: false,
+    style: style || 'minimal',
+    hasPool: anyPool,
     hasRooftop: includeRooftop,
     hasSkyline: false,
+    plotPolygon: sharedPlotPoly,
     footprint: { xMin: -hw, xMax: hw, zMin: -hd, zMax: hd },
     floors,
     exteriorHotspots: [],

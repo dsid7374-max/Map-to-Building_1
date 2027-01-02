@@ -13,6 +13,59 @@ function rbox(parent, w, h, d, x, y, z, mat, r = 0.025, segs = 3, cast = true) {
   return m;
 }
 
+/**
+ * Extrude an arbitrary non-square polygon (array of [x, z] points in meters)
+ * horizontally with optional rectangular or polygonal cutouts (`holes`).
+ * Shape (x, y) rotated -PI/2 around X maps shape.y -> -world.z and depth -> +world.y.
+ */
+function polygonSlab(pts, thickness, yCenter, mat, holes = [], cast = true) {
+  const outer2 = pts.map(([px, pz]) => new THREE.Vector2(px, -pz));
+  const outerCW = THREE.ShapeUtils.isClockWise(outer2);
+  const shape = new THREE.Shape(outer2);
+
+  holes.forEach((h) => {
+    if (!h) return;
+    let hPts = [];
+    if (Array.isArray(h)) {
+      hPts = h.map(([hx, hz]) => new THREE.Vector2(hx, -hz));
+    } else if (typeof h.xMin === 'number' && h.xMax - h.xMin > 0.12 && h.zMax - h.zMin > 0.12) {
+      hPts = [
+        new THREE.Vector2(h.xMin, -h.zMin),
+        new THREE.Vector2(h.xMax, -h.zMin),
+        new THREE.Vector2(h.xMax, -h.zMax),
+        new THREE.Vector2(h.xMin, -h.zMax),
+      ];
+    } else {
+      return;
+    }
+    if (hPts.length < 3) return;
+    // Guarantee strictly opposite winding for reliable ExtrudeGeometry triangulation!
+    if (THREE.ShapeUtils.isClockWise(hPts) === outerCW) hPts.reverse();
+    const path = new THREE.Path(hPts);
+    shape.holes.push(path);
+  });
+
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false });
+  geo.rotateX(-Math.PI * 0.5);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.y = yCenter - thickness * 0.5;
+  mesh.castShadow = cast;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+function addWallSpan(parent, x0, z0, x1, z1, h, t, yBase, mat, cast = true) {
+  const len = Math.hypot(x1 - x0, z1 - z0);
+  if (len < 0.08) return null;
+  const m = new THREE.Mesh(new THREE.BoxGeometry(len, h, t), mat);
+  m.position.set(0.5 * (x0 + x1), yBase + h * 0.5, 0.5 * (z0 + z1));
+  m.rotation.y = Math.atan2(-(z1 - z0), x1 - x0);
+  m.castShadow = cast;
+  m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+
 function addAO(parent, aoTex, x, y, z, sx, sz, opacity = 0.48) {
   const m = new THREE.Mesh(
     new THREE.PlaneGeometry(sx, sz),
@@ -243,9 +296,47 @@ export function buildCompleteResidence(rootGroup, tex, plan) {
     const sb = (isUrban && fl.wallMassBounds) ? fl.wallMassBounds : fp;
     const slabH = 0.26;
 
-    // Floor slab (split around primary stairwell opening; upper floors cantilever to wallMassBounds!)
+    // Floor slab (polygonal for non-square plots with OPEN TO SKY & stair cutouts!)
     const floorBaseMat = fl.isRooftop ? mats.deck : mats.travertine;
-    if (fl.stairHole && fl.index > 0) {
+    const floorPoly = (isUrban && Array.isArray(fl.floorPolygon) && fl.floorPolygon.length >= 3)
+      ? fl.floorPolygon
+      : (isUrban && Array.isArray(plan.plotPolygon) && plan.plotPolygon.length >= 3 ? plan.plotPolygon : null);
+    const otsHoles = fl.openToSkyHoles || [];
+    const stairHolesAll = (fl.stairHoles || (fl.stairHole ? [fl.stairHole] : []));
+
+    if (floorPoly) {
+      const holes = fl.index > 0 ? [...stairHolesAll, ...otsHoles] : [];
+      const sl = polygonSlab(floorPoly, fl.index === 0 ? 0.34 : slabH, y0 - (fl.index === 0 ? 0.17 : slabH * 0.5), floorBaseMat, holes, fl.index > 0);
+      fg.add(sl);
+      // Safety glass balustrade around every staircase opening & upper-floor OPEN TO SKY shaft
+      if (fl.index > 0) {
+        const addGlassRail = (rx0, rz0, rx1, rz1, rMat = mats.brass) => {
+          const len = Math.hypot(rx1 - rx0, rz1 - rz0); if (len < 0.2) return;
+          const g = new THREE.Group();
+          g.position.set(0.5 * (rx0 + rx1), y0 + 0.5, 0.5 * (rz0 + rz1));
+          g.rotation.y = Math.atan2(-(rz1 - rz0), rx1 - rx0);
+          g.add(new THREE.Mesh(new THREE.BoxGeometry(len, 1.0, 0.03), mats.railGlass));
+          rbox(g, len + 0.04, 0.04, 0.05, 0, 0.5, 0, rMat, 0.015, 2, false);
+          fg.add(g);
+        };
+        stairHolesAll.forEach((sh) => {
+          addGlassRail(sh.xMin, sh.zMin, sh.xMin, sh.zMax);
+          addGlassRail(sh.xMin, sh.zMin, sh.xMax, sh.zMin);
+        });
+        otsHoles.forEach((oh) => {
+          if (Array.isArray(oh)) {
+            for (let i = 0; i < oh.length; i++) {
+              const a = oh[i], b = oh[(i + 1) % oh.length];
+              addGlassRail(a[0], a[1], b[0], b[1], mats.frame);
+            }
+          } else {
+            addGlassRail(oh.xMin, oh.zMax, oh.xMax, oh.zMax, mats.frame);
+            addGlassRail(oh.xMin, oh.zMin, oh.xMin, oh.zMax, mats.frame);
+            addGlassRail(oh.xMax, oh.zMin, oh.xMax, oh.zMax, mats.frame);
+          }
+        });
+      }
+    } else if (fl.stairHole && fl.index > 0) {
       const h = fl.stairHole;
       [
         [sb.xMin - 0.12, h.xMin, sb.zMin - 0.12, sb.zMax + 0.12],
@@ -258,14 +349,13 @@ export function buildCompleteResidence(rootGroup, tex, plan) {
         sl.position.set(0.5 * (x0 + x1), y0 - slabH * 0.5, 0.5 * (z0 + z1));
         sl.receiveShadow = true; sl.castShadow = true; fg.add(sl);
       });
-      // Safety glass balustrade around every staircase opening
-      (fl.stairHoles || [fl.stairHole]).forEach((sh) => {
+      stairHolesAll.forEach((sh) => {
         const rh = 1.0;
         const addRail = (rx0, rz0, rx1, rz1) => {
           const len = Math.hypot(rx1 - rx0, rz1 - rz0); if (len < 0.2) return;
           const g = new THREE.Group();
           g.position.set(0.5 * (rx0 + rx1), y0 + rh * 0.5, 0.5 * (rz0 + rz1));
-          g.rotation.y = Math.atan2(rz1 - rz0, rx1 - rx0);
+          g.rotation.y = Math.atan2(-(rz1 - rz0), rx1 - rx0);
           g.add(new THREE.Mesh(new THREE.BoxGeometry(len, rh, 0.03), mats.railGlass));
           rbox(g, len + 0.04, 0.04, 0.05, 0, rh * 0.5, 0, mats.brass, 0.015, 2, false);
           fg.add(g);
@@ -287,12 +377,20 @@ export function buildCompleteResidence(rootGroup, tex, plan) {
       });
     }
 
-    // Real Driveway Apron + Exact Parked Vehicles extracted from CAD PDF layer `0`!
-    if (isUrban && fl.index === 0 && fl.drivewayBand) {
-      const db = fl.drivewayBand;
-      const apron = new THREE.Mesh(new THREE.BoxGeometry(db.xMax - db.xMin + 0.3, 0.24, db.zMax - db.zMin + 0.3), mats.darkstone);
-      apron.position.set(0.5 * (db.xMin + db.xMax), y0 - 0.14, 0.5 * (db.zMin + db.zMax));
-      apron.receiveShadow = true; fg.add(apron);
+    // Real Driveway Apron (polygonal when skewed!) + Twin Divider + Exact Parked Vehicles!
+    if (isUrban && fl.index === 0 && (fl.drivewayPolygon?.length >= 3 || fl.drivewayBand)) {
+      if (fl.drivewayPolygon?.length >= 3) {
+        fg.add(polygonSlab(fl.drivewayPolygon, 0.26, y0 - 0.15, mats.darkstone, [], false));
+      } else {
+        const db = fl.drivewayBand;
+        const apron = new THREE.Mesh(new THREE.BoxGeometry(db.xMax - db.xMin + 0.3, 0.24, db.zMax - db.zMin + 0.3), mats.darkstone);
+        apron.position.set(0.5 * (db.xMin + db.xMax), y0 - 0.14, 0.5 * (db.zMin + db.zMax));
+        apron.receiveShadow = true; fg.add(apron);
+      }
+      if (fl.drivewayDivider) {
+        const [x0, z0, x1, z1] = fl.drivewayDivider;
+        addWallSpan(fg, x0, z0, x1, z1, 1.38, 0.22, y0, mats.plaster);
+      }
       (fl.drivewayCars || []).forEach((car) => {
         addLuxuryCar(fg, car.x, y0 - 0.02, car.z, car.color || '#b82522', false, mats);
       });
@@ -300,7 +398,28 @@ export function buildCompleteResidence(rootGroup, tex, plan) {
 
     // Room floor material inlays & glowing ceiling coves/downlights
     fl.rooms.forEach((rm) => {
-      if (rm.isOutdoor) return;
+      if (rm.type === 'open_to_sky') {
+        const [x0, x1, z0, z1] = rm.bounds;
+        const cx = 0.5 * (x0 + x1), cz = 0.5 * (z0 + z1);
+        const rw = Math.max(0.8, x1 - x0 - 0.16), rd = Math.max(0.8, z1 - z0 - 0.16);
+        if (fl.index === 0) {
+          const pebble = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.06, rd), new THREE.MeshStandardMaterial({ color: '#64625c', roughness: 0.96 }));
+          pebble.position.set(cx, y0 + 0.02, cz); pebble.receiveShadow = true; fg.add(pebble);
+          const turf = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.4, rw - 0.42), 0.075, Math.max(0.4, rd - 0.34)), new THREE.MeshStandardMaterial({ color: '#466138', roughness: 0.94 }));
+          turf.position.set(cx, y0 + 0.032, cz); turf.receiveShadow = true; fg.add(turf);
+          addIndoorPlant(fg, cx - Math.min(0.75, rw * 0.26), y0 + 0.06, cz, 0.95, mats, tex);
+          if (rw > 2.2) addIndoorPlant(fg, cx + Math.min(0.75, rw * 0.26), y0 + 0.06, cz, 0.85, mats, tex);
+        }
+        return;
+      }
+      if (rm.isOutdoor) {
+        if (rm.type === 'rooftop') {
+          const [x0, x1, z0, z1] = rm.bounds;
+          const ov = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0 - 0.08, 0.025, z1 - z0 - 0.08), mats.deck);
+          ov.position.set(0.5 * (x0 + x1), y0 + 0.012, 0.5 * (z0 + z1)); ov.receiveShadow = true; fg.add(ov);
+        }
+        return;
+      }
       const [x0, x1, z0, z1] = rm.bounds;
       if (rm.floorMat === 'oak' && !fl.isRooftop) {
         const ov = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0 - 0.04, 0.018, z1 - z0 - 0.04), mats.oak);
@@ -324,27 +443,49 @@ export function buildCompleteResidence(rootGroup, tex, plan) {
       }
     });
 
-    // Ceiling & Cantilevered Slab (inside cg so top-down dollhouse reveals EVERY room cleanly!)
+    // Ceiling & Roof Slab (inside cg so top-down dollhouse reveals EVERY room cleanly, WITH OPEN-TO-SKY cutouts!)
     if (!fl.isRooftop) {
-      const overhang = isUrban ? 0.35 : 1.35;
-      const cap = new THREE.Mesh(
-        new THREE.BoxGeometry(sb.xMax - sb.xMin + overhang, 0.28, sb.zMax - sb.zMin + overhang),
-        mats.ceiling
-      );
-      cap.position.set(0.5 * (sb.xMin + sb.xMax), y0 + fl.height + 0.14, 0.5 * (sb.zMin + sb.zMax));
-      cap.castShadow = true; cap.receiveShadow = true; cg.add(cap);
-      if (!isUrban) {
-        for (let x = fp.xMin + 1.0; x <= fp.xMax - 1.0; x += 2.6) {
-          const sd = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.03, 14), mats.coveGlow);
-          sd.position.set(x, y0 + fl.height - 0.01, fp.zMin - 0.38); cg.add(sd);
+      if (floorPoly) {
+        const ceilHoles = [...otsHoles, ...(fl.index < plan.floors.length - 1 ? stairHolesAll : [])];
+        const cap = polygonSlab(floorPoly, 0.26, y0 + fl.height + 0.13, mats.ceiling, ceilHoles, true);
+        cg.add(cap);
+        // Clean modern architectural parapet around the uppermost roof edge
+        if (fl.index === plan.floors.length - 1) {
+          for (let i = 0; i < floorPoly.length; i++) {
+            const a = floorPoly[i], b = floorPoly[(i + 1) % floorPoly.length];
+            addWallSpan(cg, a[0], a[1], b[0], b[1], 0.92, 0.22, y0 + fl.height + 0.24, mats.plaster);
+            addWallSpan(cg, a[0], a[1], b[0], b[1], 0.08, 0.28, y0 + fl.height + 1.15, mats.frame, false);
+          }
+          // Trim around OPEN TO SKY lightwell holes on roof
+          otsHoles.forEach((oh) => {
+            if (!Array.isArray(oh)) return;
+            for (let i = 0; i < oh.length; i++) {
+              const a = oh[i], b = oh[(i + 1) % oh.length];
+              addWallSpan(cg, a[0], a[1], b[0], b[1], 0.45, 0.14, y0 + fl.height + 0.24, mats.frame, false);
+            }
+          });
         }
-        rbox(cg, fp.xMax - fp.xMin + 1.38, 0.12, 0.08, 0.5 * (fp.xMin + fp.xMax), y0 + fl.height + 0.06, fp.zMin - 0.69, mats.walnut, 0.01, 1, false);
       } else {
-        rbox(cg, sb.xMax - sb.xMin + 0.42, 0.12, 0.08, 0.5 * (sb.xMin + sb.xMax), y0 + fl.height + 0.08, sb.zMax + 0.18, mats.walnut, 0.01, 1, false);
+        const overhang = isUrban ? 0.35 : 1.35;
+        const cap = new THREE.Mesh(
+          new THREE.BoxGeometry(sb.xMax - sb.xMin + overhang, 0.28, sb.zMax - sb.zMin + overhang),
+          mats.ceiling
+        );
+        cap.position.set(0.5 * (sb.xMin + sb.xMax), y0 + fl.height + 0.14, 0.5 * (sb.zMin + sb.zMax));
+        cap.castShadow = true; cap.receiveShadow = true; cg.add(cap);
+        if (!isUrban) {
+          for (let x = fp.xMin + 1.0; x <= fp.xMax - 1.0; x += 2.6) {
+            const sd = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.03, 14), mats.coveGlow);
+            sd.position.set(x, y0 + fl.height - 0.01, fp.zMin - 0.38); cg.add(sd);
+          }
+          rbox(cg, fp.xMax - fp.xMin + 1.38, 0.12, 0.08, 0.5 * (fp.xMin + fp.xMax), y0 + fl.height + 0.06, fp.zMin - 0.69, mats.walnut, 0.01, 1, false);
+        } else {
+          rbox(cg, sb.xMax - sb.xMin + 0.42, 0.12, 0.08, 0.5 * (sb.xMin + sb.xMax), y0 + fl.height + 0.08, sb.zMax + 0.18, mats.walnut, 0.01, 1, false);
+        }
       }
     }
 
-    // Exterior balcony glass rail on upper floors
+    // Exterior stepped balconies (urban upper floors) or waterfront glass balcony rail
     if (!isUrban && !fl.isRooftop && fl.index > 0) {
       const bz = fp.zMin - 0.52;
       const bSlab = new THREE.Mesh(new THREE.BoxGeometry(fp.xMax - fp.xMin + 0.6, 0.16, 1.15), mats.deck);
@@ -352,6 +493,26 @@ export function buildCompleteResidence(rootGroup, tex, plan) {
       const rail = new THREE.Mesh(new THREE.BoxGeometry(fp.xMax - fp.xMin + 0.4, 1.02, 0.03), mats.railGlass);
       rail.position.set(0.5 * (fp.xMin + fp.xMax), y0 + 0.51, bz - 0.2); fg.add(rail);
       rbox(fg, fp.xMax - fp.xMin + 0.45, 0.04, 0.06, 0.5 * (fp.xMin + fp.xMax), y0 + 1.02, bz - 0.2, mats.frame, 0.015, 2, false);
+    } else if (isUrban && fl.balconies?.length) {
+      fl.balconies.forEach((b) => {
+        const bw = b.xMax - b.xMin, bd = b.zMax - b.zMin;
+        const bcx = 0.5 * (b.xMin + b.xMax), bcz = 0.5 * (b.zMin + b.zMax);
+        const ov = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.04, bd), mats.deck);
+        ov.position.set(bcx, y0 + 0.01, bcz); ov.receiveShadow = true; fg.add(ov);
+        // Front south glass balustrade + bronze handrail + return sides
+        const addBalcRail = (x0, z0, x1, z1) => {
+          const len = Math.hypot(x1 - x0, z1 - z0); if (len < 0.2) return;
+          const rg = new THREE.Group();
+          rg.position.set(0.5 * (x0 + x1), y0 + 0.52, 0.5 * (z0 + z1));
+          rg.rotation.y = Math.atan2(-(z1 - z0), x1 - x0);
+          rg.add(new THREE.Mesh(new THREE.BoxGeometry(len, 1.0, 0.03), mats.railGlass));
+          rbox(rg, len + 0.05, 0.05, 0.065, 0, 0.5, 0, mats.frame, 0.015, 2, false);
+          fg.add(rg);
+        };
+        addBalcRail(b.xMin, b.zMax, b.xMax, b.zMax);
+        if (b.sideL) addBalcRail(b.xMin, b.zMin, b.xMin, b.zMax);
+        if (b.sideR) addBalcRail(b.xMax, b.zMin, b.xMax, b.zMax);
+      });
     } else if (isUrban && !fl.isRooftop && fl.index > 0) {
       const rLen = sb.xMax - sb.xMin;
       const rCx = 0.5 * (sb.xMin + sb.xMax);
@@ -393,7 +554,7 @@ export function buildCompleteResidence(rootGroup, tex, plan) {
         }
       }
       // Subtle vertical warm column wash light on solid exterior waterfront piers
-      if (Math.abs(sz - fp.zMin) < 0.25 && len > 2.0) {
+      if (!isUrban && Math.abs(sz - fp.zMin) < 0.25 && len > 2.0) {
         const sconce = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 0.08), mats.coveGlow);
         sconce.position.set(0.18, 1.85, -w.t * 0.5 - 0.05); wg.add(sconce);
       }
@@ -512,12 +673,13 @@ export function buildCompleteResidence(rootGroup, tex, plan) {
       new THREE.Vector3(st.x - st.width * 0.5 + 0.04, yEnd + 0.96, st.zEnd),
     ]);
     sg.add(new THREE.Mesh(new THREE.TubeGeometry(rCurve, 20, 0.024, 10, false), mats.brass));
+    sg.userData.fromFloor = st.fromFloor;
     rootGroup.add(sg); stairGroups.push(sg);
   });
 
   // Exterior site environment: beachfront resort ONLY for coastal presets, urban residential plot for uploaded PDFs!
   if (isUrban) {
-    buildUrbanPlotExterior(rootGroup, tex, plan, mats, nightWindowMats, streetLampMats);
+    buildUrbanPlotExterior(rootGroup, tex, plan, mats, waterUniforms, nightWindowMats, streetLampMats);
   } else {
     buildWaterfrontExterior(rootGroup, tex, plan, mats, waterUniforms, nightWindowMats, streetLampMats);
   }
@@ -593,79 +755,103 @@ function furnishRoom(parent, ceilGroup, rm, y0, ceilingH, mats, tex, interactabl
     const rug = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.02, 2.8), mats.jute);
     rug.position.set(cx, y0 + 0.01, cz - 0.2); rug.receiveShadow = true; parent.add(rug);
   } else if (rm.type === 'kitchen') {
-    const ix = cx - 0.15, iz = cz;
-    rbox(parent, 0.7, 0.88, Math.min(4.0, d - 0.8), x1 - 0.52, y0 + 0.44, cz, mats.walnut, 0.02, 2);
-    rbox(parent, 0.74, 0.05, Math.min(4.06, d - 0.74), x1 - 0.54, y0 + 0.905, cz, mats.marble, 0.018, 2);
-    rbox(parent, 0.46, 0.025, 0.68, x1 - 0.56, y0 + 0.935, cz, mats.frame, 0.008, 1);
-    const spout = new THREE.CatmullRomCurve3([new THREE.Vector3(x1 - 0.3, y0 + 0.93, cz), new THREE.Vector3(x1 - 0.3, y0 + 1.28, cz), new THREE.Vector3(x1 - 0.44, y0 + 1.35, cz), new THREE.Vector3(x1 - 0.54, y0 + 1.22, cz)]);
+    const cLen = Math.min(4.0, Math.max(1.6, d - 0.8));
+    rbox(parent, 0.66, 0.88, cLen, x1 - 0.42, y0 + 0.44, cz, mats.walnut, 0.02, 2);
+    rbox(parent, 0.70, 0.05, cLen + 0.06, x1 - 0.44, y0 + 0.905, cz, mats.marble, 0.018, 2);
+    rbox(parent, 0.44, 0.025, 0.66, x1 - 0.46, y0 + 0.935, cz, mats.frame, 0.008, 1);
+    const spout = new THREE.CatmullRomCurve3([new THREE.Vector3(x1 - 0.24, y0 + 0.93, cz), new THREE.Vector3(x1 - 0.24, y0 + 1.28, cz), new THREE.Vector3(x1 - 0.38, y0 + 1.35, cz), new THREE.Vector3(x1 - 0.48, y0 + 1.22, cz)]);
     parent.add(new THREE.Mesh(new THREE.TubeGeometry(spout, 16, 0.016, 10, false), mats.brass));
-    rbox(parent, 0.38, 0.8, Math.min(3.2, d - 1.4), x1 - 0.36, y0 + 2.15, cz, mats.walnut, 0.015, 2);
-    // Warm under-cabinet LED glow strip!
-    const led = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.02, Math.min(3.1, d - 1.5)), mats.coveGlow);
-    led.position.set(x1 - 0.38, y0 + 1.73, cz); parent.add(led);
+    rbox(parent, 0.36, 0.78, Math.max(1.2, Math.min(3.2, d - 1.3)), x1 - 0.28, y0 + 2.15, cz, mats.walnut, 0.015, 2);
+    const led = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.02, Math.max(1.0, Math.min(3.1, d - 1.4))), mats.coveGlow);
+    led.position.set(x1 - 0.30, y0 + 1.73, cz); parent.add(led);
 
-    // Calacatta marble waterfall island with 3 interactive drawers facing -X
-    addAO(parent, tex.contactAO, ix, y0, iz, 1.4, 2.7, 0.48);
-    const island = new THREE.Group(); island.position.set(ix, y0, iz);
-    rbox(island, 0.96, 0.88, 2.24, 0, 0.44, 0, mats.oak, 0.016, 2);
-    rbox(island, 1.14, 0.065, 2.42, -0.04, 0.91, 0, mats.marble, 0.02, 3);
-    addVase(island, 0, 0.94, -0.45, 0.14, mats.ceramic);
-    const dLabels = [['Open cutlery drawer', 'Close cutlery drawer'], ['Open plates drawer', 'Close plates drawer'], ['Open mugs drawer', 'Close mugs drawer']];
-    [-0.72, 0, 0.72].forEach((dz, idx) => {
-      const dg = new THREE.Group(); dg.position.set(0, 0.52, dz);
-      const front = rbox(dg, 0.045, 0.34, 0.67, -0.48, 0, 0, mats.oak, 0.014, 2);
-      rbox(dg, 0.022, 0.025, 0.24, -0.52, 0.08, 0, mats.brass, 0.01, 2);
-      rbox(dg, 0.74, 0.025, 0.62, -0.1, -0.13, 0, mats.walnut, 0.005, 1);
-      if (idx === 1) {
-        for (let p = 0; p < 4; p++) { const pl = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.11, 0.018, 20), mats.ceramic); pl.position.set(-0.18, -0.105 + p * 0.024, -0.14); dg.add(pl); }
-        for (let b = 0; b < 3; b++) { const bw = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.06, 0.055, 18), mats.terracottaCeramic); bw.position.set(-0.18, -0.085 + b * 0.032, 0.14); dg.add(bw); }
-      } else {
-        for (let m = 0; m < 4; m++) { const mg = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.042, 0.095, 16), m % 2 === 0 ? mats.ceramic : mats.secondaryFabric); mg.position.set(-0.12 - (m % 2) * 0.16, -0.07, -0.12 + Math.floor(m / 2) * 0.18); dg.add(mg); }
+    if (w >= 3.4) {
+      // Wide kitchen: Calacatta marble waterfall island with 3 interactive drawers facing -X
+      const ix = cx - 0.22, iz = cz;
+      addAO(parent, tex.contactAO, ix, y0, iz, 1.4, 2.7, 0.48);
+      const island = new THREE.Group(); island.position.set(ix, y0, iz);
+      rbox(island, 0.96, 0.88, 2.24, 0, 0.44, 0, mats.oak, 0.016, 2);
+      rbox(island, 1.14, 0.065, 2.42, -0.04, 0.91, 0, mats.marble, 0.02, 3);
+      addVase(island, 0, 0.94, -0.45, 0.14, mats.ceramic);
+      const dLabels = [['Open cutlery drawer', 'Close cutlery drawer'], ['Open plates drawer', 'Close plates drawer'], ['Open mugs drawer', 'Close mugs drawer']];
+      [-0.72, 0, 0.72].forEach((dz, idx) => {
+        const dg = new THREE.Group(); dg.position.set(0, 0.52, dz);
+        const front = rbox(dg, 0.045, 0.34, 0.67, -0.48, 0, 0, mats.oak, 0.014, 2);
+        rbox(dg, 0.022, 0.025, 0.24, -0.52, 0.08, 0, mats.brass, 0.01, 2);
+        rbox(dg, 0.74, 0.025, 0.62, -0.1, -0.13, 0, mats.walnut, 0.005, 1);
+        if (idx === 1) {
+          for (let p = 0; p < 4; p++) { const pl = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.11, 0.018, 20), mats.ceramic); pl.position.set(-0.18, -0.105 + p * 0.024, -0.14); dg.add(pl); }
+          for (let b = 0; b < 3; b++) { const bw = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.06, 0.055, 18), mats.terracottaCeramic); bw.position.set(-0.18, -0.085 + b * 0.032, 0.14); dg.add(bw); }
+        } else {
+          for (let m = 0; m < 4; m++) { const mg = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.042, 0.095, 16), m % 2 === 0 ? mats.ceramic : mats.secondaryFabric); mg.position.set(-0.12 - (m % 2) * 0.16, -0.07, -0.12 + Math.floor(m / 2) * 0.18); dg.add(mg); }
+        }
+        island.add(dg);
+        const item = {
+          open: idx === 1, progress: idx === 1 ? 0.72 : 0, hitMeshes: [front], labelOpen: dLabels[idx][0], labelClose: dLabels[idx][1],
+          update(dt) { this.progress += ((this.open ? 1 : 0) - this.progress) * Math.min(1, dt * 6); dg.position.x = -this.progress * 0.42; },
+        };
+        front.userData.interactable = item; interactables.push(item);
+      });
+      parent.add(island);
+      if (d > 4.1) {
+        [-0.36, 0.34].forEach((bx) => {
+          rbox(parent, 0.36, 0.055, 0.36, ix + bx, y0 + 0.65, iz - 1.54, mats.oak, 0.025, 2);
+          [[-0.14, -0.14], [0.14, -0.14], [-0.14, 0.14], [0.14, 0.14]].forEach(([dx, dz]) => rbox(parent, 0.032, 0.63, 0.032, ix + bx + dx, y0 + 0.315, iz - 1.54 + dz, mats.frame, 0.01, 1));
+        });
       }
-      island.add(dg);
-      const item = {
-        open: idx === 1, progress: idx === 1 ? 0.72 : 0, hitMeshes: [front], labelOpen: dLabels[idx][0], labelClose: dLabels[idx][1],
-        update(dt) { this.progress += ((this.open ? 1 : 0) - this.progress) * Math.min(1, dt * 6); dg.position.x = -this.progress * 0.42; },
-      };
-      front.userData.interactable = item; interactables.push(item);
-    });
-    parent.add(island);
-    [-0.36, 0.34].forEach((bx) => {
-      rbox(parent, 0.36, 0.055, 0.36, ix + bx, y0 + 0.65, iz - 1.54, mats.oak, 0.025, 2);
-      [[-0.14, -0.14], [0.14, -0.14], [-0.14, 0.14], [0.14, 0.14]].forEach(([dx, dz]) => rbox(parent, 0.032, 0.63, 0.032, ix + bx + dx, y0 + 0.315, iz - 1.54 + dz, mats.frame, 0.01, 1));
-    });
+    } else if (w >= 1.9 && d >= 2.6) {
+      // Narrow real-world Indian/urban L-shaped kitchen counter (zero island collision!)
+      const lw = Math.max(0.8, w - 0.85);
+      rbox(parent, lw, 0.88, 0.62, x0 + lw * 0.5 + 0.1, y0 + 0.44, z0 + 0.42, mats.walnut, 0.02, 2);
+      rbox(parent, lw + 0.06, 0.05, 0.66, x0 + lw * 0.5 + 0.1, y0 + 0.905, z0 + 0.42, mats.marble, 0.018, 2);
+      addVase(parent, x0 + 0.45, y0 + 0.93, z0 + 0.42, 0.12, mats.ceramic);
+    }
   } else if (rm.type === 'dining') {
-    addAO(parent, tex.contactAO, cx, y0, cz, 2.4, 3.0, 0.46);
-    rbox(parent, 1.55, 0.065, 2.45, cx, y0 + 0.74, cz, mats.walnut, 0.025, 3);
-    [[-0.55, -0.9], [0.55, -0.9], [-0.55, 0.9], [0.55, 0.9]].forEach(([dx, dz]) => rbox(parent, 0.09, 0.72, 0.09, cx + dx, y0 + 0.36, cz + dz, mats.walnut, 0.025, 2));
-    [-0.75, 0, 0.75].forEach((oz) => [-1, 1].forEach((side) => {
-      const chx = cx + side * 0.94;
-      rbox(parent, 0.46, 0.055, 0.46, chx, y0 + 0.44, cz + oz, mats.oak, 0.02, 2);
-      rbox(parent, 0.42, 0.065, 0.42, chx, y0 + 0.485, cz + oz, mats.boucle, 0.025, 2);
-      rbox(parent, 0.055, 0.34, 0.44, chx + side * 0.21, y0 + 0.69, cz + oz, mats.oak, 0.02, 2);
-      [[-0.18, -0.18], [0.18, -0.18], [-0.18, 0.18], [0.18, 0.18]].forEach(([dx, dz]) => rbox(parent, 0.036, 0.43, 0.036, chx + dx, y0 + 0.215, cz + oz + dz, mats.oak, 0.01, 1));
+    const tw = Math.max(0.85, Math.min(1.55, w - 1.15));
+    const tl = Math.max(1.3, Math.min(2.45, d - 1.1));
+    const chOff = tw * 0.5 + 0.24;
+    addAO(parent, tex.contactAO, cx, y0, cz, tw + 0.9, tl + 0.6, 0.46);
+    rbox(parent, tw, 0.065, tl, cx, y0 + 0.74, cz, mats.walnut, 0.025, 3);
+    [[-tw * 0.36, -tl * 0.36], [tw * 0.36, -tl * 0.36], [-tw * 0.36, tl * 0.36], [tw * 0.36, tl * 0.36]].forEach(([dx, dz]) => rbox(parent, 0.08, 0.72, 0.08, cx + dx, y0 + 0.36, cz + dz, mats.walnut, 0.02, 2));
+    const chZs = tl >= 2.0 ? [-0.72, 0, 0.72] : [-0.42, 0.42];
+    chZs.forEach((oz) => [-1, 1].forEach((side) => {
+      const chx = cx + side * chOff;
+      if (chx - 0.22 < x0 + 0.08 || chx + 0.22 > x1 - 0.08) return;
+      rbox(parent, 0.42, 0.055, 0.42, chx, y0 + 0.44, cz + oz, mats.oak, 0.02, 2);
+      rbox(parent, 0.38, 0.065, 0.38, chx, y0 + 0.485, cz + oz, mats.boucle, 0.025, 2);
+      rbox(parent, 0.05, 0.34, 0.40, chx + side * 0.19, y0 + 0.69, cz + oz, mats.oak, 0.02, 2);
+      [[-0.16, -0.16], [0.16, -0.16], [-0.16, 0.16], [0.16, 0.16]].forEach(([dx, dz]) => rbox(parent, 0.032, 0.43, 0.032, chx + dx, y0 + 0.215, cz + oz + dz, mats.oak, 0.01, 1));
     }));
-    addVase(parent, cx, y0 + 0.77, cz, 0.16, mats.ceramic);
-    const pShade = new THREE.Mesh(new THREE.SphereGeometry(0.38, 22, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), mats.coveGlow);
+    addVase(parent, cx, y0 + 0.77, cz, 0.14, mats.ceramic);
+    const pShade = new THREE.Mesh(new THREE.SphereGeometry(0.32, 22, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), mats.coveGlow);
     pShade.position.set(cx, y0 + ceilingH - 1.1, cz); ceilGroup.add(pShade);
   } else if (rm.type === 'bedroom' || rm.type === 'master_bedroom') {
-    const bx = cx, bz = cz + 0.55;
-    const rug = new THREE.Mesh(new THREE.BoxGeometry(Math.min(3.6, w - 0.8), 0.02, Math.min(3.1, d - 1.2)), mats.jute);
-    rug.position.set(bx, y0 + 0.01, bz - 0.1); rug.receiveShadow = true; parent.add(rug);
-    addAO(parent, tex.contactAO, bx, y0, bz, 2.7, 2.6, 0.48);
-    // Tufted vertical-channel headboard
-    for (let i = -3; i <= 3; i++) rbox(parent, 0.34, 1.18, 0.14, bx + i * 0.34, y0 + 0.62, bz + 1.12, mats.boucle, 0.05, 2);
-    rbox(parent, 2.25, 0.22, 2.08, bx, y0 + 0.14, bz, mats.oak, 0.04, 3);
-    rbox(parent, 2.12, 0.28, 1.94, bx, y0 + 0.38, bz, mats.boucle, 0.08, 4);
-    rbox(parent, 2.14, 0.11, 1.38, bx, y0 + 0.52, bz - 0.25, mats.secondaryFabric, 0.055, 3);
-    rbox(parent, 0.68, 0.18, 0.42, bx - 0.46, y0 + 0.58, bz + 0.72, mats.boucle, 0.075, 3);
-    rbox(parent, 0.68, 0.18, 0.42, bx + 0.46, y0 + 0.58, bz + 0.72, mats.boucle, 0.075, 3);
-    rbox(parent, 0.58, 0.17, 0.22, bx, y0 + 0.57, bz + 0.52, mats.accentFabric, 0.07, 3);
-    [-1.4, 1.4].forEach((nx) => {
-      rbox(parent, 0.46, 0.44, 0.46, bx + nx, y0 + 0.22, bz + 0.88, mats.walnut, 0.03, 2);
-      const gl = new THREE.Mesh(new THREE.SphereGeometry(0.11, 18, 12), mats.coveGlow);
-      gl.position.set(bx + nx, y0 + 0.56, bz + 0.88); parent.add(gl);
-    });
+    const bw = w >= 3.55 ? 2.12 : (w >= 2.85 ? 1.72 : 1.48);
+    const bl = Math.min(2.04, Math.max(1.75, d - 0.95));
+    const bx = cx, bz = Math.min(z1 - bl * 0.5 - 0.24, cz + 0.32);
+    const rug = new THREE.Mesh(new THREE.BoxGeometry(Math.min(3.5, w - 0.45), 0.02, Math.min(3.0, d - 0.6)), mats.jute);
+    rug.position.set(bx, y0 + 0.01, Math.max(z0 + 0.9, bz - 0.08)); rug.receiveShadow = true; parent.add(rug);
+    addAO(parent, tex.contactAO, bx, y0, bz, bw + 0.5, bl + 0.45, 0.48);
+    // Tufted vertical-channel headboard scaled to exact bed width
+    const segs = Math.max(4, Math.round(bw / 0.34));
+    const sw = bw / segs;
+    for (let i = 0; i < segs; i++) {
+      rbox(parent, sw - 0.01, 1.14, 0.13, bx - bw * 0.5 + (i + 0.5) * sw, y0 + 0.60, bz + bl * 0.5 + 0.04, mats.boucle, 0.04, 2);
+    }
+    rbox(parent, bw + 0.1, 0.22, bl, bx, y0 + 0.14, bz, mats.oak, 0.04, 3);
+    rbox(parent, bw - 0.02, 0.26, bl - 0.1, bx, y0 + 0.37, bz, mats.boucle, 0.075, 4);
+    rbox(parent, bw, 0.10, bl * 0.66, bx, y0 + 0.51, bz - bl * 0.13, mats.secondaryFabric, 0.05, 3);
+    rbox(parent, bw * 0.33, 0.17, 0.38, bx - bw * 0.23, y0 + 0.57, bz + bl * 0.33, mats.boucle, 0.065, 3);
+    rbox(parent, bw * 0.33, 0.17, 0.38, bx + bw * 0.23, y0 + 0.57, bz + bl * 0.33, mats.boucle, 0.065, 3);
+    rbox(parent, bw * 0.26, 0.15, 0.2, bx, y0 + 0.56, bz + bl * 0.22, mats.accentFabric, 0.06, 3);
+    if (w >= bw + 0.85) {
+      const nOff = bw * 0.5 + 0.27;
+      [-nOff, nOff].forEach((nx) => {
+        rbox(parent, 0.42, 0.42, 0.42, bx + nx, y0 + 0.21, bz + bl * 0.42, mats.walnut, 0.03, 2);
+        const gl = new THREE.Mesh(new THREE.SphereGeometry(0.10, 16, 12), mats.coveGlow);
+        gl.position.set(bx + nx, y0 + 0.53, bz + bl * 0.42); parent.add(gl);
+      });
+    }
     // Grounded vanity desk with side panel legs + boucle stool + ceramic lamp + terracotta art
     if (d > 4.5 && w > 4.2) {
       const dx = x1 - 0.68, dz = z0 + 2.2;
@@ -680,13 +866,15 @@ function furnishRoom(parent, ceilGroup, rm, y0, ceilingH, mats, tex, interactabl
       addIndoorPlant(parent, x0 + 0.65, y0, z0 + 0.7, 1.15, mats, tex);
     }
   } else if (rm.type === 'closet') {
-    // Illuminated walk-in oak wardrobe millwork (matching frame 9 & 12!)
-    rbox(parent, w - 0.8, 2.35, 0.58, cx, y0 + 1.175, z0 + 0.45, mats.walnut, 0.02, 2);
-    for (let i = -2; i <= 2; i++) {
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.03, 2.1, 0.03), mats.coveGlow);
-      strip.position.set(cx + i * 0.68, y0 + 1.2, z0 + 0.76); parent.add(strip);
+    const ww = Math.max(0.8, w - 0.45);
+    rbox(parent, ww, 2.35, 0.54, cx, y0 + 1.175, z0 + 0.38, mats.walnut, 0.02, 2);
+    const nStrips = Math.max(2, Math.min(5, Math.floor(ww / 0.52)));
+    for (let i = 0; i < nStrips; i++) {
+      const lx = cx - (ww - 0.28) * 0.5 + (nStrips > 1 ? (i / (nStrips - 1)) * (ww - 0.28) : 0);
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.03, 2.05, 0.03), mats.coveGlow);
+      strip.position.set(lx, y0 + 1.18, z0 + 0.67); parent.add(strip);
     }
-    rbox(parent, 1.1, 0.48, 0.55, cx, y0 + 0.24, cz + 0.4, mats.oak, 0.02, 2);
+    if (d > 2.2) rbox(parent, Math.min(1.0, ww * 0.75), 0.46, 0.48, cx, y0 + 0.23, cz + 0.45, mats.oak, 0.02, 2);
   } else if (rm.type === 'bath') {
     const tubPts = [
       new THREE.Vector2(0, 0), new THREE.Vector2(0.3, 0), new THREE.Vector2(0.4, 0.32),
@@ -853,59 +1041,117 @@ function buildWaterfrontExterior(root, tex, plan, mats, waterUniforms, nightWind
   });
 }
 
-function buildUrbanPlotExterior(root, tex, plan, mats, nightWindowMats, streetLampMats) {
+function buildUrbanPlotExterior(root, tex, plan, mats, waterUniforms, nightWindowMats, streetLampMats) {
   const fp = plan.footprint;
   const hw = Math.max(Math.abs(fp.xMin), Math.abs(fp.xMax));
   const hd = Math.max(Math.abs(fp.zMin), Math.abs(fp.zMax));
+  const poly = (Array.isArray(plan.plotPolygon) && plan.plotPolygon.length >= 3)
+    ? plan.plotPolygon
+    : [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]];
 
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(420, 420), new THREE.MeshStandardMaterial({ color: '#6b755b', roughness: 0.96 }));
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(420, 420), new THREE.MeshStandardMaterial({ color: '#6c775c', roughness: 0.96 }));
   ground.rotation.x = -Math.PI * 0.5; ground.position.y = -0.38; ground.receiveShadow = true; root.add(ground);
 
-  const plotPad = new THREE.Mesh(new THREE.BoxGeometry(hw * 2 + 4.4, 0.14, hd * 2 + 4.0), mats.deck);
-  plotPad.position.set(0, -0.31, 0); plotPad.receiveShadow = true; root.add(plotPad);
+  // Subtle paved apron hugging the exact skewed plot polygon (NOT a giant square slab!)
+  const expand = (pts, pad) => {
+    const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length;
+    const cz = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+    return pts.map(([x, z]) => {
+      const dx = x - cx, dz = z - cz, l = Math.hypot(dx, dz) || 1;
+      return [x + (dx / l) * pad, z + (dz / l) * pad];
+    });
+  };
+  const plotPadPoly = expand(poly, 0.55);
+  root.add(polygonSlab(plotPadPoly, 0.14, -0.31, mats.deck, [], false));
 
+  // Road and sidewalk parallel to South street frontage
+  const southZ = Math.max(...poly.map((p) => p[1]));
   const road = new THREE.Mesh(new THREE.PlaneGeometry(260, 8.8), new THREE.MeshStandardMaterial({ color: '#262930', roughness: 0.92 }));
-  road.rotation.x = -Math.PI * 0.5; road.position.set(0, -0.34, hd + 6.4); road.receiveShadow = true; root.add(road);
+  road.rotation.x = -Math.PI * 0.5; road.position.set(0, -0.34, southZ + 5.8); road.receiveShadow = true; root.add(road);
   const sidewalk = new THREE.Mesh(new THREE.BoxGeometry(260, 0.14, 1.8), new THREE.MeshStandardMaterial({ color: '#b4aca0', roughness: 0.9 }));
-  sidewalk.position.set(0, -0.29, hd + 2.1); sidewalk.receiveShadow = true; root.add(sidewalk);
+  sidewalk.position.set(0, -0.29, southZ + 1.4); sidewalk.receiveShadow = true; root.add(sidewalk);
 
   const dashMat = new THREE.MeshBasicMaterial({ color: '#cfc7b8' });
   for (let x = -54; x <= 54; x += 6) {
     const dash = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.14), dashMat);
-    dash.rotation.x = -Math.PI * 0.5; dash.position.set(x, -0.33, hd + 6.4); root.add(dash);
+    dash.rotation.x = -Math.PI * 0.5; dash.position.set(x, -0.33, southZ + 5.8); root.add(dash);
   }
 
-  const cwMat = new THREE.MeshStandardMaterial({ color: '#cfc5b6', roughness: 0.9 });
-  rbox(root, 0.24, 1.6, hd * 2 + 3.4, -hw - 1.9, 0.44, 0, cwMat, 0.02, 1);
-  rbox(root, 0.24, 1.6, hd * 2 + 3.4, hw + 1.9, 0.44, 0, cwMat, 0.02, 1);
-  rbox(root, hw * 2 + 4.0, 1.6, 0.24, 0, 0.44, -hd - 1.7, cwMat, 0.02, 1);
+  // Compound perimeter walls tracing the EXACT angled plot polygon (open South front for driveways!)
+  const cwMat = new THREE.MeshStandardMaterial({ color: '#d4cabd', roughness: 0.9 });
+  if (poly.length === 4) {
+    const [nw, ne, se, sw] = poly;
+    addWallSpan(root, sw[0] - 0.18, sw[1], nw[0] - 0.18, nw[1] - 0.12, 1.55, 0.22, -0.30, cwMat); // West
+    addWallSpan(root, nw[0] - 0.18, nw[1] - 0.18, ne[0] + 0.18, ne[1] - 0.18, 1.55, 0.22, -0.30, cwMat); // Slanted North
+    addWallSpan(root, ne[0] + 0.18, ne[1] - 0.12, se[0] + 0.18, se[1], 1.55, 0.22, -0.30, cwMat); // East
+    // Gate piers on SW & SE corners + center twin-driveway pier (clear of parked cars!)
+    const lampMat = new THREE.MeshStandardMaterial({ color: '#fff3d8', emissive: '#ffcb85', emissiveIntensity: 1.8 });
+    streetLampMats.push(lampMat);
+    const pierPts = [
+      [sw[0] - 0.18, sw[1] + 0.22],
+      [se[0] + 0.18, se[1] + 0.22],
+    ];
+    if (plan.floors?.[0]?.drivewayDivider) {
+      pierPts.push([0.0, 0.5 * (sw[1] + se[1]) + 0.22]);
+    }
+    pierPts.forEach(([gx, gz]) => {
+      rbox(root, 0.44, 1.95, 0.44, gx, 0.68, gz, mats.plaster, 0.02, 1);
+      const gl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.16, 0.32), lampMat);
+      gl.position.set(gx, 1.74, gz); root.add(gl);
+    });
+  }
 
-  const lampMat = new THREE.MeshStandardMaterial({ color: '#fff3d8', emissive: '#ffcb85', emissiveIntensity: 1.8 });
-  streetLampMats.push(lampMat);
-  [-hw - 1.8, hw + 1.8].forEach((gx) => {
-    rbox(root, 0.48, 2.0, 0.48, gx, 0.64, hd + 1.4, mats.plaster, 0.02, 1);
-    const gl = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.16, 0.36), lampMat);
-    gl.position.set(gx, 1.72, hd + 1.4); root.add(gl);
-  });
+  // Swimming pool rendered STRICTLY if the PDF actually contains one (`plan.hasPool === true`)!
+  if (plan.hasPool === true) {
+    const northZ = Math.min(...poly.map((p) => p[1]));
+    const pb = plan.poolBounds || { xMin: -2.6, xMax: 2.6, zMin: northZ - 4.4, zMax: northZ - 1.2 };
+    const pw = pb.xMax - pb.xMin, pd = pb.zMax - pb.zMin;
+    const pcx = 0.5 * (pb.xMin + pb.xMax), pcz = 0.5 * (pb.zMin + pb.zMax);
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(pw + 1.8, 0.14, pd + 1.8), mats.deck);
+    deck.position.set(pcx, -0.26, pcz); root.add(deck);
+    const pMat = createWaterMaterial({ shallowColor: '#41b8c9', deepColor: '#0e586e', opacity: 0.82, scale: 1.0, isPool: true });
+    waterUniforms.push(pMat.uniforms);
+    const surf = new THREE.Mesh(new THREE.PlaneGeometry(pw, pd, 16, 12), pMat);
+    surf.rotation.x = -Math.PI * 0.5; surf.position.set(pcx, -0.14, pcz); root.add(surf);
+  }
 
-  const hedgeMat = new THREE.MeshStandardMaterial({ color: '#2f4526', roughness: 0.92 });
-  const canopyMat = new THREE.MeshStandardMaterial({ color: '#3b5831', roughness: 0.85 });
-  [-hw - 3.4, hw + 3.4].forEach((tx, idx) => {
-    rbox(root, 0.95, 0.72, hd * 1.4, tx + (idx === 0 ? 1.5 : -1.5), 0.0, 0, hedgeMat, 0.18, 2);
-    [-hd * 0.55, hd * 0.65].forEach((tz) => {
-      const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 3.2, 8), mats.trunk);
-      tr.position.set(tx, 1.25, tz); tr.castShadow = true; root.add(tr);
-      const cn = new THREE.Mesh(new THREE.IcosahedronGeometry(1.55, 1), canopyMat);
-      cn.position.set(tx, 3.4, tz); cn.scale.set(1.1, 0.85, 1.1); cn.castShadow = true; root.add(cn);
+  // Street/side foliage (multi-cluster organic leafy trees & low shrubs — zero beach/ocean/unrequested pool!)
+  const hedgeMat = new THREE.MeshStandardMaterial({ color: '#334c28', roughness: 0.92 });
+  const canopyA = new THREE.MeshStandardMaterial({ color: '#3f5f32', roughness: 0.86 });
+  const canopyB = new THREE.MeshStandardMaterial({ color: '#4d703b', roughness: 0.84 });
+  [-hw - 3.6, hw + 3.6].forEach((tx, idx) => {
+    rbox(root, 0.95, 0.72, hd * 1.25, tx + (idx === 0 ? 1.5 : -1.5), 0.0, 0, hedgeMat, 0.18, 2);
+    [-hd * 0.55, 0.2, hd * 0.58].forEach((tz, ti) => {
+      const h = 3.0 + (ti % 2) * 0.6;
+      const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.16, h, 8), mats.trunk);
+      tr.position.set(tx, h * 0.5 - 0.35, tz); tr.castShadow = true; root.add(tr);
+      const tg = new THREE.Group(); tg.position.set(tx, h - 0.15, tz);
+      [
+        [0, 0.45, 0, 1.08, canopyA],
+        [-0.72, 0.12, 0.42, 0.78, canopyB],
+        [0.68, 0.16, -0.38, 0.82, canopyB],
+        [0.22, 0.28, 0.65, 0.72, canopyA],
+        [-0.32, 0.05, -0.62, 0.70, canopyA],
+      ].forEach(([cx, cy, cz, r, cm]) => {
+        const cn = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), cm);
+        cn.position.set(cx, cy, cz); cn.scale.set(1.12, 0.82, 1.08); cn.castShadow = true; tg.add(cn);
+      });
+      root.add(tg);
     });
   });
 
+  // Neighboring residential context buildings with warm concrete roofs & subtle parapet rims
   const nwMat = new THREE.MeshStandardMaterial({ color: '#2b323a', emissive: '#ffcb80', emissiveIntensity: 0.55, roughness: 0.2 });
+  const nWallMat = new THREE.MeshStandardMaterial({ color: '#c8bfb2', roughness: 0.92 });
+  const nRoofMat = new THREE.MeshStandardMaterial({ color: '#8f887d', roughness: 0.9 });
   nightWindowMats.push(nwMat);
-  [[-hw - 12, 0, 11, 7.2, hd * 1.25], [hw + 12, 0, 11, 6.8, hd * 1.15], [0, -hd - 14, hw * 1.55, 7.0, 9.5]].forEach(([x, z, w, h, d]) => {
+  [[-hw - 15.8, 0, 10.5, 6.4, hd * 1.1], [hw + 15.8, 0, 10.5, 6.2, hd * 1.05], [0, -hd - 15.5, hw * 1.5, 6.5, 8.8]].forEach(([x, z, w, h, d]) => {
     const ng = new THREE.Group(); ng.position.set(x, -0.35 + h * 0.5, z);
-    rbox(ng, w, h, d, 0, 0, 0, new THREE.MeshStandardMaterial({ color: '#bdb3a6', roughness: 0.92 }), 0.06, 1);
-    rbox(ng, w + 0.6, 0.3, d + 0.6, 0, h * 0.5 + 0.12, 0, mats.frame, 0.03, 1);
+    rbox(ng, w, h, d, 0, 0, 0, nWallMat, 0.06, 1);
+    rbox(ng, w + 0.35, 0.22, d + 0.35, 0, h * 0.5 + 0.08, 0, nRoofMat, 0.03, 1);
+    // Low concrete roof parapet trim
+    addWallSpan(ng, -w * 0.5, -d * 0.5, w * 0.5, -d * 0.5, 0.42, 0.16, h * 0.5 + 0.16, nWallMat, false);
+    addWallSpan(ng, -w * 0.5, d * 0.5, w * 0.5, d * 0.5, 0.42, 0.16, h * 0.5 + 0.16, nWallMat, false);
     [-w * 0.26, w * 0.26].forEach((wx) => {
       const wn = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.4, 0.12), nwMat);
       wn.position.set(wx, h * 0.16, d * 0.5 + 0.04); ng.add(wn);

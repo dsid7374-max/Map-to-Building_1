@@ -139,10 +139,10 @@ function init() {
   const tex = createHighDetailTextures();
   const audio = new ResidenceAudio();
 
-  let plan = buildPresetPlan('villa06');
+  let plan = buildPresetPlan('proposed2');
   let sceneState = null;
-  let currentHour = 18.75; // 6:45 PM signature Palm Villas sunset!
-  let currentView = 'arrival'; // 'arrival' | 'exterior' | 'f0' | 'f1' | 'f2' ...
+  let currentHour = 15.5; // 3:30 PM crisp architectural daylight!
+  let currentView = 'f0'; // Start on Ground Floor dollhouse so non-square layout & zero pool are unmistakably clear!
   let prevViewBeforeRoom = 'arrival';
   let activeRoomItem = null;
   let roomItemsList = [];
@@ -345,7 +345,11 @@ function init() {
       // Hide selected floor's ceiling so top-down dollhouse reveals EVERY room cleanly!
       cg.visible = idx < flIdx;
     });
-    sceneState.stairGroups.forEach((sg, idx) => { sg.visible = idx < flIdx; sg.scale.y = 1; });
+    sceneState.stairGroups.forEach((sg) => {
+      const ff = sg.userData?.fromFloor ?? 0;
+      sg.visible = ff <= flIdx;
+      sg.scale.y = 1;
+    });
   }
 
   function getViewCamera(view) {
@@ -373,14 +377,14 @@ function init() {
     const fl = plan.floors[flIdx];
     const aspect = window.innerWidth / window.innerHeight;
     const fovRad = (aspect < 1 ? 58 : 48) * Math.PI / 180;
-    const halfSpanW = hw + 3.2;
-    const halfSpanD = hd + (plan.siteMode === 'urban_plot' ? 7.2 : 4.4);
+    const halfSpanW = hw + (plan.siteMode === 'urban_plot' ? 3.4 : 3.2);
+    const halfSpanD = hd + (plan.siteMode === 'urban_plot' ? 6.6 : 4.4);
     const distByH = halfSpanD / Math.tan(fovRad * 0.5);
     const distByW = halfSpanW / (Math.tan(fovRad * 0.5) * Math.max(0.4, aspect));
     const dist = Math.max(distByH, distByW);
     return {
-      pos: [0.0, fl.elevationY + dist + 1.2, (plan.siteMode === 'urban_plot' ? 2.4 : 3.8) + flIdx * 0.3],
-      lookAt: [0.0, fl.elevationY + 0.3, plan.siteMode === 'urban_plot' ? 0.6 : -0.4],
+      pos: [0.0, fl.elevationY + dist + 0.9, (plan.siteMode === 'urban_plot' ? 3.1 : 3.8) + flIdx * 0.3],
+      lookAt: [0.0, fl.elevationY + 0.2, plan.siteMode === 'urban_plot' ? 1.05 : -0.4],
       fov: aspect < 1 ? 58 : 48,
     };
   }
@@ -568,7 +572,7 @@ function init() {
     const isCutaway = currentView.startsWith('f');
     arrivalStrip.hidden = currentView !== 'arrival' || inRoom || tourActive;
     floorDropdown.hidden = !isCutaway || inRoom || tourActive;
-    hint.style.display = (isCutaway || inRoom || tourActive) ? 'none' : '';
+    hint.style.display = (currentView !== 'exterior' || inRoom || tourActive) ? 'none' : '';
     if (isCutaway) {
       const flIdx = Number(currentView.slice(1));
       const fl = plan.floors[flIdx];
@@ -708,8 +712,9 @@ function init() {
       buildAnim = { elapsed: 0, perFloor: 0.95, total: plan.floors.length };
       syncViewChrome();
     } else {
-      setView('arrival', false);
-      const gc = getViewCamera('arrival');
+      const startView = plan.siteMode === 'urban_plot' ? 'f0' : 'arrival';
+      setView(startView, false);
+      const gc = getViewCamera(startView);
       camera.position.set(...gc.pos);
       setLookAt(gc.lookAt, true);
       applyEuler();
@@ -835,11 +840,23 @@ function init() {
       ctx.fillRect(rx0, rz0, rw, rh);
       ctx.strokeStyle = 'rgba(165,98,58,0.55)'; ctx.lineWidth = 1; ctx.strokeRect(rx0, rz0, rw, rh);
     });
-    // Structural walls drawn sharp
+    // Structural walls drawn sharp (including true angled walls!)
     ctx.strokeStyle = '#14110e'; ctx.lineWidth = 2.4; ctx.lineCap = 'square';
     slot.spec.walls.forEach((w) => {
       ctx.beginPath(); ctx.moveTo(sx(w.start[0]), sz(w.start[1])); ctx.lineTo(sx(w.end[0]), sz(w.end[1])); ctx.stroke();
     });
+    // True non-square outer plot boundary outline
+    if (slot.spec.plotPolygon?.length >= 3) {
+      ctx.save();
+      ctx.strokeStyle = '#b45309'; ctx.lineWidth = 2.0; ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      slot.spec.plotPolygon.forEach(([px, pz], idx) => {
+        if (idx === 0) ctx.moveTo(sx(px), sz(pz));
+        else ctx.lineTo(sx(px), sz(pz));
+      });
+      ctx.closePath(); ctx.stroke();
+      ctx.restore();
+    }
     // Exact RCC columns highlighted in terracotta
     if (slot.spec.columns?.length) {
       ctx.fillStyle = '#c84b2a';
@@ -864,10 +881,12 @@ function init() {
     const st = slot.spec.rawPreviewStats;
     const extras = [];
     if (st.isCad) extras.push('CAD Vectors');
+    if (st.angledCount) extras.push(`${st.angledCount} angled`);
     if (st.columnCount) extras.push(`${st.columnCount} columns`);
     if (st.stairCount) extras.push(`${st.stairCount} stair${st.stairCount > 1 ? 's' : ''}`);
     if (st.carCount) extras.push(`${st.carCount} cars`);
     if (st.windowCount) extras.push(`${st.windowCount} windows`);
+    extras.push(st.hasPool ? 'Pool detected' : 'No pool');
     if (st.textLabelsMatched) extras.push(`${st.textLabelsMatched} PDF labels`);
     parseStatus.textContent = `${slot.label}: ${st.wallCount} walls · ${st.roomCount} rooms (${slot.spec.widthM}×${slot.spec.depthM} m)${extras.length ? ' · ' + extras.join(' · ') : ''}`;
   }

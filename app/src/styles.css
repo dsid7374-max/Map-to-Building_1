@@ -766,7 +766,7 @@ html, body {
 /* Controls Hint */
 #controls-hint {
   position: fixed;
-  top: 72px;
+  bottom: 66px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 28;

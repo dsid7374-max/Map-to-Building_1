@@ -282,6 +282,46 @@ async function extractCadVectorData(doc, page, vp1) {
     ? [coreBox[0], wallMassBox[3], coreBox[2], coreBox[3]]
     : null;
 
+  // Extract TRUE angled / diagonal walls (non-horizontal, non-vertical) from WALL + boundry wall
+  const angledWallSegs = [];
+  for (const p of [...wallClipped, ...boundaryClipped]) {
+    for (const s of p.segs) {
+      const dx = Math.abs(s[2] - s[0]), dy = Math.abs(s[3] - s[1]);
+      const len = Math.hypot(dx, dy);
+      if (len >= 0.025 && dx > 0.002 && dy > 0.002) {
+        angledWallSegs.push(s);
+      }
+    }
+  }
+
+  // Extract TRUE skewed/trapezoidal 4-corner outer polygon via extremal quadrant points (handles ANY non-square angle!)
+  const quadPolygon = (pathLists, extraBoxes = []) => {
+    const pts = [];
+    for (const list of pathLists) {
+      for (const p of list) {
+        for (const s of p.segs) {
+          pts.push([s[0], s[1]], [s[2], s[3]]);
+        }
+      }
+    }
+    for (const b of extraBoxes) {
+      pts.push([b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]);
+    }
+    if (pts.length < 4) return null;
+    // Use normalized extremal corners (x+y min/max, x-y max/min) to stay exact on skewed parallelograms & trapezoids
+    let nw = pts[0], ne = pts[0], se = pts[0], sw = pts[0];
+    for (const q of pts) {
+      if (q[0] + q[1] < nw[0] + nw[1]) nw = q;
+      if (q[0] - q[1] > ne[0] - ne[1]) ne = q;
+      if (q[0] + q[1] > se[0] + se[1]) se = q;
+      if (q[1] - q[0] > sw[1] - sw[0]) sw = q;
+    }
+    return [nw, ne, se, sw];
+  };
+
+  const plotPolygon = quadPolygon([boundaryClipped, wallClipped, hatchClipped], columnBoxes);
+  const wallMassPolygon = quadPolygon([hatchClipped, wallClipped], columnBoxes);
+
   // Render PURE structural blueprint canvas (walls + brick hatch + RCC columns, ZERO borders/titleblock/cars/text!)
   const bw = 960;
   const bh = Math.round(bw * (pageH / pageW));
@@ -307,8 +347,8 @@ async function extractCadVectorData(doc, page, vp1) {
   };
 
   // Solidify masonry hatch first, then crisp outer wall borders, then solid RCC columns!
-  drawSegList(hatchClipped, '#111111', 2.4);
-  drawSegList(wallClipped, '#000000', 2.8);
+  drawSegList(hatchClipped, '#111111', 2.6);
+  drawSegList(wallClipped, '#000000', 3.0);
   wctx.fillStyle = '#000000';
   for (const cb of columnBoxes) {
     wctx.fillRect(cb[0] * bw, cb[1] * bh, Math.max(3, (cb[2] - cb[0]) * bw), Math.max(3, (cb[3] - cb[1]) * bh));
@@ -344,6 +384,9 @@ async function extractCadVectorData(doc, page, vp1) {
     layerNames: [...layerNames].sort(),
     coreBox,
     wallMassBox,
+    plotPolygon,
+    wallMassPolygon,
+    angledWallSegs,
     drivewayBand,
     wallOnlyCanvas,
     cleanPreviewCanvas,
@@ -366,8 +409,42 @@ async function extractCadVectorData(doc, page, vp1) {
       windowCount: winClipped.length,
       stairCount: stairBoxes.length,
       carCount: carBoxes.length,
+      angledCount: angledWallSegs.length,
     },
   };
+}
+
+function detectPoolInPdf(textItems, canvas, coreBox = null) {
+  if (textItems.some((t) => /\b(swimming\s*pool|lap\s*pool|plunge\s*pool|pool\b|jacuzzi)\b/i.test(t.text))) {
+    return true;
+  }
+  // Check for a large SOLID filled aqua/blue pool area inside the plot (never thin window strokes or cyan border lines)
+  try {
+    const W = Math.min(200, canvas.width), H = Math.min(280, canvas.height);
+    const tmp = document.createElement('canvas'); tmp.width = W; tmp.height = H;
+    const ctx = tmp.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(canvas, 0, 0, W, H);
+    const d = ctx.getImageData(0, 0, W, H).data;
+    const [cx0, cy0, cx1, cy1] = coreBox || [0.1, 0.1, 0.9, 0.9];
+    const x0 = Math.floor(cx0 * W), x1 = Math.ceil(cx1 * W);
+    const y0 = Math.floor(cy0 * H), y1 = Math.ceil(cy1 * H);
+    let aquaSolid = 0, total = 0;
+    for (let y = y0 + 2; y < y1 - 2; y++) {
+      for (let x = x0 + 2; x < x1 - 2; x++) {
+        total++;
+        const i = (y * W + x) * 4;
+        const r = d[i], g = d[i + 1], b = d[i + 2];
+        if (b > r + 42 && g > r + 24 && b > 140) {
+          // Verify dense interior (surrounded by aqua pixels, not thin CAD stroke)
+          const iR = (y * W + x + 1) * 4, iD = ((y + 1) * W + x) * 4;
+          if (d[iR + 2] > d[iR] + 40 && d[iD + 2] > d[iD] + 40) aquaSolid++;
+        }
+      }
+    }
+    return total > 0 && aquaSolid / total > 0.03;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -425,6 +502,9 @@ export async function scanPdfDocument(arrayBuffer, options = {}) {
       textItems = [];
     }
 
+    const hasPool = detectPoolInPdf(textItems, canvas, cadData?.coreBox);
+    if (cadData) cadData.hasPool = hasPool;
+
     const fullText = textItems.map((t) => t.text).join(' ');
     const guess = inferFloorLabel(fullText, fileName, p - 1);
 
@@ -436,6 +516,7 @@ export async function scanPdfDocument(arrayBuffer, options = {}) {
       height: canvas.height,
       textItems,
       cadData,
+      hasPool,
       suggestedLabel: guess.label,
       sortRank: guess.rank,
     });

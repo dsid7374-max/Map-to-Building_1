@@ -30,8 +30,8 @@
   <!-- Luxury Top Glass Navigation Bar -->
   <header id="hud-top" class="hud-layer">
     <div class="brand-lockup" id="brand-lockup" title="Return to Arrival view">
-      <div id="brand-name">Sora Residence</div>
-      <div id="brand-tagline">VILLA 06 · BEACHFRONT</div>
+      <div id="brand-name">Proposed Residence</div>
+      <div id="brand-tagline">2-LEVEL · 39×68 FT PLOT</div>
     </div>
 
     <nav id="view-tabs" class="view-tabs" aria-label="Floor and view switcher"></nav>
@@ -81,16 +81,16 @@
     </div>
     <div class="hp-body">
       <div id="hp-title" class="hp-title">Living room</div>
-      <div id="hp-sub" class="hp-sub">Double-height · Sea view</div>
+      <div id="hp-sub" class="hp-sub">Ground floor · Natural light</div>
       <div class="hp-cta">360° · DRAG TO EXPLORE</div>
     </div>
   </div>
 
   <!-- Arrival Bottom Hero Strip (3 clickable Explore cards) -->
-  <section id="arrival-strip">
+  <section id="arrival-strip" hidden>
     <div class="arrival-copy">
       <div class="arrival-kicker">ARRIVAL</div>
-      <h1 id="arrival-title">Explore Sora Residence</h1>
+      <h1 id="arrival-title">Explore Proposed Residence</h1>
     </div>
     <div id="arrival-cards" class="arrival-cards"></div>
   </section>
@@ -103,8 +103,8 @@
       </svg>
     </span>
     <div class="tod-track-wrap">
-      <div id="time-pill" class="time-pill">6:45 PM</div>
-      <input id="time-slider" type="range" min="6" max="22" step="0.05" value="18.75" aria-label="Solar time" />
+      <div id="time-pill" class="time-pill">3:30 PM</div>
+      <input id="time-slider" type="range" min="6" max="22" step="0.05" value="15.5" aria-label="Solar time" />
     </div>
     <span class="tod-icon" title="Night (10:00 PM)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
@@ -140,9 +140,9 @@
 
     <div class="rm-bottom">
       <div class="rm-info">
-        <div id="rm-crumb" class="rm-crumb">SORA RESIDENCE · GROUND · ROOM 01</div>
-        <div id="rm-title" class="rm-title">Living room</div>
-        <div id="rm-sub" class="rm-sub">Double-height · Sea view</div>
+        <div id="rm-crumb" class="rm-crumb">PROPOSED RESIDENCE · GROUND · ROOM 01</div>
+        <div id="rm-title" class="rm-title">Living hall</div>
+        <div id="rm-sub" class="rm-sub">Ground floor · Natural light</div>
       </div>
       <div class="rm-actions">
         <span class="rm-drag-hint">Drag to look 360° · Scroll to zoom</span>
@@ -203,9 +203,9 @@
 
       <div class="studio-presets">
         <span class="preset-label">Or explore preset:</span>
-        <button type="button" class="preset-btn active" data-preset="villa06">Sora Residence (3 Levels)</button>
-        <button type="button" class="preset-btn" data-preset="duplex2">Courtyard Duplex (2 Levels)</button>
-        <button type="button" class="preset-btn" data-preset="loft1">Garden Loft (1 Level)</button>
+        <button type="button" class="preset-btn active" data-preset="proposed2">Proposed Residence (2 Levels · No Pool)</button>
+        <button type="button" class="preset-btn" data-preset="villa06">Coastal Villa (with Pool)</button>
+        <button type="button" class="preset-btn" data-preset="duplex2">Courtyard Duplex (with Pool)</button>
       </div>
 
       <div class="studio-grid">
@@ -216,9 +216,9 @@
             </label>
             <label>Interior Style
               <select id="inp-style">
-                <option value="coastal">Warm Coastal</option>
-                <option value="minimal">Minimal Oak</option>
+                <option value="minimal">Warm Minimal Oak</option>
                 <option value="stone">Contemporary Stone</option>
+                <option value="coastal">Warm Coastal</option>
               </select>
             </label>
           </div>
@@ -236,8 +236,8 @@
             <label>Wall Threshold <span id="lbl-thresh">152</span>
               <input id="inp-thresh" type="range" min="70" max="225" value="152" />
             </label>
-            <label>Building Width (m) <span id="lbl-width">16</span>
-              <input id="inp-width" type="range" min="10" max="30" step="0.5" value="16" />
+            <label>Plot Width (m) <span id="lbl-width">12</span>
+              <input id="inp-width" type="range" min="8" max="30" step="0.5" value="12" />
             </label>
           </div>
           <div class="field-row check-row">
