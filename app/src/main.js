@@ -15,46 +15,46 @@ const PLAYER_R = 0.28;
 const TIME_KEYS = [
   {
     h: 6.0,
-    sunDir: [-0.72, 0.16, 0.67], sunCol: '#ffb88c', sunInt: 1.55,
-    fillCol: '#9cb8e2', fillInt: 0.42,
-    hemiSky: '#a8b2d6', hemiGnd: '#806458', hemiInt: 0.55,
-    envInt: 0.28, exp: 0.90, fogCol: '#cfa8a0',
+    sunDir: [-0.72, 0.16, 0.67], sunCol: '#ffbe98', sunInt: 1.40,
+    fillCol: '#8fb4e4', fillInt: 0.60,
+    hemiSky: '#a4bee6', hemiGnd: '#72757e', hemiInt: 0.80,
+    envInt: 0.34, exp: 0.90, fogCol: '#cfaeb0',
     skyZ: '#294072', skyH: '#e6b29a', skyG: '#6e5c5c', cloudCol: '#f2ccb8', cloudOp: 0.46,
     stars: 0.10, rose: 0.55, lampGlow: 1.8, streetGlow: 1.4, winGlow: 0.7, poolGlow: 0.55, pointInt: 7.5,
   },
   {
     h: 12.0,
-    sunDir: [0.30, 0.86, -0.42], sunCol: '#fff7ea', sunInt: 2.35,
-    fillCol: '#cfe4f8', fillInt: 0.35,
-    hemiSky: '#b7d8f2', hemiGnd: '#c4ae92', hemiInt: 0.60,
-    envInt: 0.42, exp: 0.82, fogCol: '#cde0ef',
+    sunDir: [0.30, 0.86, -0.42], sunCol: '#fff8ef', sunInt: 1.98,
+    fillCol: '#bddcf7', fillInt: 0.58,
+    hemiSky: '#aad0f4', hemiGnd: '#959da6', hemiInt: 0.94,
+    envInt: 0.48, exp: 0.84, fogCol: '#cadde9',
     skyZ: '#2764b2', skyH: '#d5e6f4', skyG: '#a5b0b6', cloudCol: '#fafaf7', cloudOp: 0.45,
     stars: 0.0, rose: 0.0, lampGlow: 0.45, streetGlow: 0.08, winGlow: 0.0, poolGlow: 0.0, pointInt: 5.5,
   },
   {
     h: 15.5,
-    sunDir: [0.46, 0.58, -0.67], sunCol: '#fff2dc', sunInt: 2.25,
-    fillCol: '#c6dff4', fillInt: 0.40,
-    hemiSky: '#a9cce8', hemiGnd: '#bc9f80', hemiInt: 0.58,
-    envInt: 0.38, exp: 0.84, fogCol: '#c7dce9',
+    sunDir: [0.46, 0.58, -0.67], sunCol: '#fff3e2', sunInt: 1.92,
+    fillCol: '#b6d8f5', fillInt: 0.58,
+    hemiSky: '#a6ccf0', hemiGnd: '#8c959e', hemiInt: 0.92,
+    envInt: 0.46, exp: 0.85, fogCol: '#c6dae8',
     skyZ: '#2d62a8', skyH: '#dbe5ef', skyG: '#9ea6ab', cloudCol: '#fff7ee', cloudOp: 0.42,
     stars: 0.0, rose: 0.08, lampGlow: 0.55, streetGlow: 0.1, winGlow: 0.0, poolGlow: 0.0, pointInt: 6.2,
   },
   {
     h: 18.75,
-    sunDir: [-0.36, 0.14, 0.92], sunCol: '#ffa973', sunInt: 1.95,
-    fillCol: '#e4a6b5', fillInt: 0.68,
-    hemiSky: '#b87e9e', hemiGnd: '#7a5948', hemiInt: 0.62,
-    envInt: 0.30, exp: 0.96, fogCol: '#8a5d6d',
+    sunDir: [-0.36, 0.14, 0.92], sunCol: '#ffa973', sunInt: 1.82,
+    fillCol: '#bfa8cb', fillInt: 0.72,
+    hemiSky: '#a88bb4', hemiGnd: '#6b646d', hemiInt: 0.78,
+    envInt: 0.34, exp: 0.95, fogCol: '#8a5d6d',
     skyZ: '#222b58', skyH: '#ef9c7b', skyG: '#47363e', cloudCol: '#f29e88', cloudOp: 0.52,
     stars: 0.16, rose: 1.0, lampGlow: 2.85, streetGlow: 2.45, winGlow: 1.35, poolGlow: 1.15, pointInt: 12.5,
   },
   {
     h: 22.0,
     sunDir: [-0.35, 0.56, 0.75], sunCol: '#8ca9e0', sunInt: 0.45,
-    fillCol: '#48608e', fillInt: 0.30,
-    hemiSky: '#2d416d', hemiGnd: '#2c251f', hemiInt: 0.40,
-    envInt: 0.18, exp: 1.06, fogCol: '#101829',
+    fillCol: '#48608e', fillInt: 0.36,
+    hemiSky: '#2d416d', hemiGnd: '#2c251f', hemiInt: 0.46,
+    envInt: 0.20, exp: 1.06, fogCol: '#101829',
     skyZ: '#070e1d', skyH: '#1b2c4c', skyG: '#0c1119', cloudCol: '#24344f', cloudOp: 0.24,
     stars: 1.0, rose: 0.0, lampGlow: 3.9, streetGlow: 3.6, winGlow: 2.2, poolGlow: 1.7, pointInt: 16.5,
   },
@@ -121,6 +121,7 @@ function init() {
   sunLight.shadow.camera.left = -sh; sunLight.shadow.camera.right = sh;
   sunLight.shadow.camera.top = sh; sunLight.shadow.camera.bottom = -sh;
   sunLight.shadow.bias = -0.00045;
+  sunLight.shadow.normalBias = 0.025;
   scene.add(sunLight);
 
   // Soft shadowless waterfront bounce light so backlit sunset arrival & cutaway stay luminous!

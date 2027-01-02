@@ -12,6 +12,7 @@ Interactive browser-based architectural showcase & **zero-server AutoCAD vector 
 - **360° Live Room Viewer:** Click any pin or hero card to step inside the live 3D room framed with a rotating **SVG compass radar dial**, drag/swipe 360° look, scroll wheel zoom, interactive doors/drawers, and `NEXT ROOM →` navigation.
 - **Continuous Time-of-Day Solar Slider:** Smoothly scrub from **6:00 AM** sunrise through **3:30 PM** daylight, **6:45 PM** sunset, and **10:00 PM** starry night.
 - **Guided Agent Tour (`TOUR ▶`):** Smooth spline walkthrough across the residence with optional Web Speech API narration.
+- **Photoreal Weathering & Lived-In Architectural Details:** Deterministic seeded randomness (`mulberry32` + `hashStr` — zero `Math.random()` in scene generation), photo-calibrated cool cyan sky-lit shadows, physical-origin exterior weathering (rainwater drip streaks under eaves + rising damp/moss at wall bases), cool-neutral concrete/asphalt/mottled lawn PBR maps, floor-sliced corner downspouts with splash pads, side AC condenser units, electric meter box + conduit, neutral fictional house plate (`04`), curtain rods & window sills, ceramic kitchen backsplash, asymmetric clustered decor, subtle furniture/car yaw jitter, multi-lobe organic trees, muted wall-base grass tufts, and fallen courtyard leaves.
 - **Optional Demo Presets:** Switch anytime inside `UPLOAD PDF → Or explore preset` between `Proposed Residence (2 Levels · No Pool)`, `Coastal Villa (with Pool)`, and `Courtyard Duplex (with Pool)`.
 
 ## Preview Screenshots
@@ -20,6 +21,8 @@ Interactive browser-based architectural showcase & **zero-server AutoCAD vector 
 ![Street Arrival — Twin Driveway & Stepped Balconies](media/proposed_street_arrival.png)
 ![Aerial Exterior — Skewed Plot Polygon & Zero Pool](media/proposed_aerial.png)
 ![360° Live Room Viewer — Drg. / Living Hall](media/proposed_living_360.png)
+![360° Live Room Viewer — Kitchen Backsplash & Countertop Cluster](media/proposed_kitchen_360.png)
+![360° Live Room Viewer — Open to Sky Courtyard & Ground Litter](media/proposed_ots_360.png)
 ![Live Client-Side CAD PDF Scan — Ground Floor](media/live_studio_gf.png)
 ![Live Client-Side CAD PDF Scan — First Floor](media/live_studio_ff.png)
 

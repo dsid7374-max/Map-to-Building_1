@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-function mulberry32(seed) {
+export function mulberry32(seed) {
   let a = seed >>> 0;
   return () => {
     a |= 0;
@@ -9,6 +9,15 @@ function mulberry32(seed) {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+export function hashStr(str = '') {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
 }
 
 function periodicNoise(size, freq, seed) {
@@ -136,12 +145,12 @@ export function createHighDetailTextures() {
   for (let i = 0; i < S * S; i++) {
     const v = pf[i] * 0.78 + pFine[i] * 0.22;
     pH[i] = v;
-    const c = 236 + (v - 0.5) * 20;
-    pImg.data[i * 4] = Math.min(255, c + 2);
-    pImg.data[i * 4 + 1] = Math.min(255, c - 1);
-    pImg.data[i * 4 + 2] = Math.min(255, c - 6);
+    const c = 232 + (v - 0.5) * 18;
+    pImg.data[i * 4] = Math.min(255, c + 1);
+    pImg.data[i * 4 + 1] = Math.min(255, c);
+    pImg.data[i * 4 + 2] = Math.min(255, c - 3);
     pImg.data[i * 4 + 3] = 255;
-    const rr = 205 + (1 - v) * 38;
+    const rr = 208 + (1 - v) * 38;
     prImg.data[i * 4] = prImg.data[i * 4 + 1] = prImg.data[i * 4 + 2] = rr;
     prImg.data[i * 4 + 3] = 255;
   }
@@ -150,7 +159,7 @@ export function createHighDetailTextures() {
   const plaster = {
     map: mkTex(pAlb, true),
     roughnessMap: mkTex(pRgh, false),
-    normalMap: mkTex(heightToNormal(pH, S, 0.75), false),
+    normalMap: mkTex(heightToNormal(pH, S, 0.78), false),
   };
 
   // 2. Honed Calacatta Gold marble (countertops, island waterfall, bath vanity)
@@ -184,7 +193,7 @@ export function createHighDetailTextures() {
   mrCtx.putImageData(mrImg, 0, 0);
   const marble = {
     map: mkTex(mAlb, true),
-    roughnessMap: mkTex(mrImg ? mRgh : mAlb, false),
+    roughnessMap: mkTex(mRgh, false),
     normalMap: mkTex(heightToNormal(mH, S, 0.45), false),
   };
 
@@ -417,8 +426,166 @@ export function createHighDetailTextures() {
     return t;
   }
 
+  // 11. Physically weathered exterior lime-plaster (rainwater drip streaks under eaves + rising damp/moss at base, clean middle!)
+  const wSize = 512;
+  const wfExt = fbm(wSize, 613, [4, 8, 16, 32]);
+  const streakN = periodicNoise(wSize, 20, 719);
+  const patchRng = mulberry32(809);
+  const exAlb = document.createElement('canvas');
+  const exRgh = document.createElement('canvas');
+  exAlb.width = exAlb.height = exRgh.width = exRgh.height = wSize;
+  const exCtx = exAlb.getContext('2d'), exrCtx = exRgh.getContext('2d');
+  const exImg = exCtx.createImageData(wSize, wSize), exrImg = exrCtx.createImageData(wSize, wSize);
+  // Precompute vertical drip columns (subtle gravity-aligned rainwater streaks!)
+  const dripCol = new Float32Array(wSize);
+  for (let x = 0; x < wSize; x++) {
+    const s1 = streakN[x] * 0.55 + wfExt[x] * 0.45;
+    dripCol[x] = Math.max(0, s1 - 0.46) * 1.15;
+  }
+  const exH = new Float32Array(wSize * wSize);
+  for (let y = 0; y < wSize; y++) {
+    // v=0 at TOP (eave / parapet), v=1 at BOTTOM (ground plinth)
+    const v = y / (wSize - 1);
+    const eaveMask = Math.exp(-v / 0.14);
+    const baseMask = Math.exp(-(1 - v) / 0.17);
+    for (let x = 0; x < wSize; x++) {
+      const i = y * wSize + x;
+      const n = wfExt[i];
+      const streak = dripCol[x] * eaveMask * (0.45 + n * 0.55);
+      const damp = baseMask * (0.42 + n * 0.68);
+      const moss = Math.max(0, baseMask * (n - 0.50) * 1.35);
+      const tone = 229 + (n - 0.5) * 14;
+      const darken = Math.min(0.32, streak * 0.16 + damp * 0.20);
+      const r = tone * (1 - darken) - moss * 20;
+      const g = tone * (1 - darken * 0.96) + moss * 4;
+      const b = (tone - 2) * (1 - darken * 0.88) - moss * 22;
+      exImg.data[i * 4] = Math.max(0, Math.min(255, r));
+      exImg.data[i * 4 + 1] = Math.max(0, Math.min(255, g));
+      exImg.data[i * 4 + 2] = Math.max(0, Math.min(255, b));
+      exImg.data[i * 4 + 3] = 255;
+      exH[i] = 0.65 + (n - 0.5) * 0.22 - damp * 0.06;
+      const rr = Math.max(168, Math.min(250, 214 + (1 - n) * 24 - damp * 28));
+      exrImg.data[i * 4] = exrImg.data[i * 4 + 1] = exrImg.data[i * 4 + 2] = rr;
+      exrImg.data[i * 4 + 3] = 255;
+    }
+  }
+  exCtx.putImageData(exImg, 0, 0);
+  // Subtle rectangular plaster patch variations (repairs around old conduit holes!)
+  for (let k = 0; k < 3; k++) {
+    const px = patchRng() * (wSize - 90), py = (0.35 + patchRng() * 0.45) * wSize;
+    const pw = 24 + patchRng() * 52, ph = 18 + patchRng() * 38;
+    exCtx.fillStyle = `rgba(${188 + Math.round(patchRng() * 14)}, ${186 + Math.round(patchRng() * 12)}, ${184 + Math.round(patchRng() * 10)}, 0.11)`;
+    exCtx.fillRect(px, py, pw, ph);
+  }
+  exrCtx.putImageData(exrImg, 0, 0);
+  const exMap = mkTex(exAlb, true);
+  exMap.wrapT = THREE.ClampToEdgeWrapping; // keep eave drip top & rising damp bottom!
+  const exRMap = mkTex(exRgh, false);
+  exRMap.wrapT = THREE.ClampToEdgeWrapping;
+  const exNMap = mkTex(heightToNormal(exH, wSize, 0.85), false);
+  exNMap.wrapT = THREE.ClampToEdgeWrapping;
+  const exteriorPlaster = { map: exMap, roughnessMap: exRMap, normalMap: exNMap };
+
+  // 12. Cool-neutral concrete (b* ≈ -15 under daylight white balance — sidewalks, plinths, neighbor roofs)
+  const cf = fbm(S, 907, [4, 8, 16, 32, 64]);
+  const cFine = periodicNoise(S, 128, 941);
+  const cAlb = document.createElement('canvas');
+  cAlb.width = cAlb.height = S;
+  const cCtx = cAlb.getContext('2d');
+  const cImg = cCtx.createImageData(S, S);
+  const cH = new Float32Array(S * S);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const i = y * S + x;
+      const joint = (x % 512 < 2) || (y % 512 < 2);
+      const v = cf[i] * 0.76 + cFine[i] * 0.24;
+      const mul = joint ? 0.90 : 1.0;
+      const base = (168 + (v - 0.5) * 30) * mul;
+      cImg.data[i * 4] = base - 3;
+      cImg.data[i * 4 + 1] = base;
+      cImg.data[i * 4 + 2] = base + 8; // cool daylight slate tint
+      cImg.data[i * 4 + 3] = 255;
+      cH[i] = joint ? 0.34 : 0.5 + v * 0.32;
+    }
+  }
+  cCtx.putImageData(cImg, 0, 0);
+  const concreteCool = {
+    map: mkTex(cAlb, true, 2),
+    normalMap: mkTex(heightToNormal(cH, S, 1.1), false, 2),
+  };
+
+  // 13. Mottled organic turf / lawn (varied grass tufts, dry straw hints, soil undertones)
+  const lf = fbm(S, 1013, [4, 8, 16, 32, 64]);
+  const lFine = periodicNoise(S, 128, 1049);
+  const gAlb = document.createElement('canvas');
+  gAlb.width = gAlb.height = S;
+  const gCtx = gAlb.getContext('2d');
+  const gImg = gCtx.createImageData(S, S);
+  const gH = new Float32Array(S * S);
+  for (let i = 0; i < S * S; i++) {
+    const patch = lf[i], blade = lFine[i];
+    const dry = Math.max(0, patch - 0.62) * 1.4;
+    const r = 92 + patch * 28 + (blade - 0.5) * 20 + dry * 32;
+    const g = 108 + patch * 32 + (blade - 0.5) * 24 + dry * 12;
+    const b = 74 + patch * 16 + (blade - 0.5) * 14 - dry * 10;
+    gImg.data[i * 4] = Math.max(0, Math.min(255, r));
+    gImg.data[i * 4 + 1] = Math.max(0, Math.min(255, g));
+    gImg.data[i * 4 + 2] = Math.max(0, Math.min(255, b));
+    gImg.data[i * 4 + 3] = 255;
+    gH[i] = 0.4 + blade * 0.45 + patch * 0.15;
+  }
+  gCtx.putImageData(gImg, 0, 0);
+  const lawn = {
+    map: mkTex(gAlb, true, 16),
+    normalMap: mkTex(heightToNormal(gH, S, 1.4), false, 16),
+  };
+
+  // 14. Fine-aggregate asphalt road with subtle tire polish bands
+  const af = fbm(256, 1213, [4, 8, 16, 32]);
+  const aFine = periodicNoise(256, 96, 1237);
+  const aAlb = document.createElement('canvas');
+  aAlb.width = aAlb.height = 256;
+  const aCtx = aAlb.getContext('2d');
+  const aImg = aCtx.createImageData(256, 256);
+  for (let y = 0; y < 256; y++) {
+    const lane = Math.sin((y / 256) * Math.PI * 2) * 6;
+    for (let x = 0; x < 256; x++) {
+      const i = y * 256 + x;
+      const v = af[i] * 0.55 + aFine[i] * 0.45;
+      const c = 42 + (v - 0.5) * 26 + lane * 0.4;
+      aImg.data[i * 4] = c - 1;
+      aImg.data[i * 4 + 1] = c;
+      aImg.data[i * 4 + 2] = c + 4;
+      aImg.data[i * 4 + 3] = 255;
+    }
+  }
+  aCtx.putImageData(aImg, 0, 0);
+  const asphalt = mkTex(aAlb, true, 14);
+
+  // 15. Subtle ceramic kitchen backsplash tile with darkened grout
+  const bkC = document.createElement('canvas');
+  bkC.width = bkC.height = 256;
+  const bkCtx = bkC.getContext('2d');
+  const bkR = mulberry32(1301);
+  bkCtx.fillStyle = '#9a968e';
+  bkCtx.fillRect(0, 0, 256, 256);
+  for (let gy = 0; gy < 8; gy++) {
+    const off = (gy % 2) * 32;
+    for (let gx = -1; gx < 5; gx++) {
+      const t = 224 + Math.round((bkR() - 0.5) * 14);
+      bkCtx.fillStyle = `rgb(${t}, ${t - 2}, ${t - 6})`;
+      bkCtx.fillRect(gx * 64 + off + 2, gy * 32 + 2, 60, 28);
+    }
+  }
+  const tileBacksplash = mkTex(bkC, true, 2);
+
   return {
     plaster,
+    exteriorPlaster,
+    concreteCool,
+    lawn,
+    asphalt,
+    tileBacksplash,
     marble,
     travertine,
     oak,
